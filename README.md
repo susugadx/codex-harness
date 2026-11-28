@@ -16,8 +16,33 @@
 - 挙動を保つリファクタリングは、変更前後に同じテストを走らせて確かめる。
 - 独立レビューは読み取り専用のセッションで行う。差分と呼び出し元を調べ、失敗する条件と根拠を実装担当へ返す。commit と push はそれぞれ明示的な依頼を受けて行う。
 
-## 最初に取り込むもの
+## Skills の採用方針
 
-まず `bug-investigation` を1件取り込み、小さな既知不具合で再現条件と原因を特定できるかを確認する。その後、`shared-contract-change`、`test-coverage-improvement`、`post-implementation-refactor`、`strict-diff-review` を個別に検証する。
+取り込む前に、それぞれを「どんな依頼で選ぶか」「その手順でどんな不具合を拾えるか」で比較する。同じ依頼を受け持つ Skills は、固有の検証手順を引き継げる場合に統合する。
+
+| 依頼 | 共通リポジトリで管理する Skill |
+| --- | --- |
+| 現状コードを点検したい。リポジトリ全体、または指定したパッケージ・機能に問題があるか知りたい | [repo-risk-audit](skills/repo-risk-audit/SKILL.md) |
+| 未テストの振る舞いを固定したい。失敗条件や境界値のテストを追加したい | [test-coverage-improvement](skills/test-coverage-improvement/SKILL.md) |
+
+これまで `codebase-risk-scan` を指定していた限定監査も、同じ範囲を指定して `repo-risk-audit` を使う。具体的な症状の原因調査には `bug-investigation`、未コミット差分のレビューには `strict-diff-review` が対応する。
+
+ここにある `skills/` は原本の置き場。特定の案件で使う Skill の配置先は、その案件の `.agents/skills/`。[Codex が Skills を読み込む場所](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
 
 Windows への配布は PowerShell で管理対象の差分を確認し、手編集との競合や復元を試してから実案件に適用する。Codex Security はセキュリティ境界に触れる差分のレビューから試す。
+
+### Cloudflare の Skills
+
+Windows で使用中の版に合わせ、以下の7件を参照資料とともに収録した。取得元は Cloudflare 公式リポジトリのコミット `60147cbb773649eadca89cee92b4e0caf02234b4`。[公式の固定版](https://github.com/cloudflare/skills/tree/60147cbb773649eadca89cee92b4e0caf02234b4)・[同梱ライセンス（Apache-2.0）](licenses/cloudflare-skills.txt)
+
+| 用途 | Skill |
+| --- | --- |
+| Cloudflare 製品の選定と実装 | [cloudflare](skills/cloudflare/SKILL.md) |
+| Workers 上で動くエージェントの開発 | [agents-sdk](skills/agents-sdk/SKILL.md) |
+| メールの送信・受信 | [cloudflare-email-service](skills/cloudflare-email-service/SKILL.md) |
+| Durable Objects による状態管理 | [durable-objects](skills/durable-objects/SKILL.md) |
+| 分離環境でのコード実行 | [sandbox-sdk](skills/sandbox-sdk/SKILL.md) |
+| Workers の実装とレビュー | [workers-best-practices](skills/workers-best-practices/SKILL.md) |
+| Workers のローカル開発とデプロイ | [wrangler](skills/wrangler/SKILL.md) |
+
+`web-perf` と凍結中の製品専用 Skills は共通配布の対象外とする。Web 画面の表示や操作はブラウザーで確認できる。読み込み時の性能を手動で測るには Chrome DevTools の Performance パネルを使う。[Chrome の公式ガイド](https://developer.chrome.com/docs/devtools/performance/overview)

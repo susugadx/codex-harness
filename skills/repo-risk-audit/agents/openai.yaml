@@ -1,0 +1,4 @@
+interface:
+  display_name: "リポジトリリスク監査"
+  short_description: "リポジトリ全体や指定した機能の不具合と検証不足を調べる"
+  default_prompt: "$repo-risk-audit を使って、指定した範囲の現状コードを監査し、不具合の発生条件と影響、検証が足りない箇所を報告してください。"

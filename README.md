@@ -24,6 +24,7 @@
 | --- | --- |
 | 現状コードを点検したい。リポジトリ全体、または指定したパッケージ・機能に問題があるか知りたい | [repo-risk-audit](skills/repo-risk-audit/SKILL.md) |
 | 未テストの振る舞いを固定したい。失敗条件や境界値のテストを追加したい | [test-coverage-improvement](skills/test-coverage-improvement/SKILL.md) |
+| 公開 API・設定・保存形式の変更がどこに影響するか調べたい、または利用する側まで含めて変更したい | [shared-contract-change](skills/shared-contract-change/SKILL.md) |
 
 これまで `codebase-risk-scan` を指定していた限定監査も、同じ範囲を指定して `repo-risk-audit` を使う。具体的な症状の原因調査には `bug-investigation`、未コミット差分のレビューには `strict-diff-review` が対応する。
 

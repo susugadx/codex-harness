@@ -1,0 +1,27 @@
+# 端末の棚卸し、配布時の退避、評価の実行結果
+/docs/codex-harness-inventory-design.md
+/local/
+/backups/
+/evals/runs/
+
+# 端末に配置された設定と実行状態
+/.codex/
+/.agents/
+/config.toml
+auth.json
+auth.json.*
+history.jsonl
+session_index.jsonl
+/sessions/
+/archived_sessions/
+*.sqlite
+*.sqlite-*
+
+# 認証情報と秘密鍵
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

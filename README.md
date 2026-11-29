@@ -19,11 +19,12 @@
 
 ## Skills の採用方針
 
-Windows から取り込んだ自作21件の原本を管理する。次の3件は、監査・テスト追加・共有契約の変更で使う。
+Windows から取り込んだ自作21件と、設計レビュー用に追加した `design-review` の原本を管理する。
 
 | 依頼 | 共通リポジトリで管理する Skill |
 | --- | --- |
 | 現状コードを点検したい。リポジトリ全体、または指定したパッケージ・機能に問題があるか知りたい | [repo-risk-audit](skills/repo-risk-audit/SKILL.md) |
+| 「この案で困る場面ある？」など、壁打ち途中や実装前に設計の弱点と代替案を確かめたい | [design-review](skills/design-review/SKILL.md) |
 | 未テストの振る舞いを固定したい。失敗条件や境界値のテストを追加したい | [test-coverage-improvement](skills/test-coverage-improvement/SKILL.md) |
 | 公開 API・設定・保存形式の変更がどこに影響するか調べたい、または利用する側まで含めて変更したい | [shared-contract-change](skills/shared-contract-change/SKILL.md) |
 

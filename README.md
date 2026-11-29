@@ -14,11 +14,12 @@
 
 - バグ修正では失敗を示すテストを用意し、挙動を決めている箇所で直す。共有契約を変えるときは、その値を使う表示・実行や手動・自動の経路を確認する。
 - 挙動を保つリファクタリングは、変更前後に同じテストを走らせて確かめる。
-- 独立レビューは読み取り専用のセッションで行う。差分と呼び出し元を調べ、失敗する条件と根拠を実装担当へ返す。commit と push はそれぞれ明示的な依頼を受けて行う。
+- 独立レビューは読み取り専用のセッションで行う。差分と呼び出し元を調べ、失敗する条件と根拠を実装担当へ返す。
+- commit と push は、それぞれ明示的に依頼されたときだけ行う。この規則は配布先で有効な個人または案件の `AGENTS.md` に置く。このPCでは個人の `AGENTS.md` が正本になる。
 
 ## Skills の採用方針
 
-取り込む前に、それぞれを「どんな依頼で選ぶか」「その手順でどんな不具合を拾えるか」で比較する。同じ依頼を受け持つ Skills は、固有の検証手順を引き継げる場合に統合する。
+Windows から取り込んだ自作21件の原本を管理する。次の3件は、監査・テスト追加・共有契約の変更で使う。
 
 | 依頼 | 共通リポジトリで管理する Skill |
 | --- | --- |
@@ -26,7 +27,9 @@
 | 未テストの振る舞いを固定したい。失敗条件や境界値のテストを追加したい | [test-coverage-improvement](skills/test-coverage-improvement/SKILL.md) |
 | 公開 API・設定・保存形式の変更がどこに影響するか調べたい、または利用する側まで含めて変更したい | [shared-contract-change](skills/shared-contract-change/SKILL.md) |
 
-これまで `codebase-risk-scan` を指定していた限定監査も、同じ範囲を指定して `repo-risk-audit` を使う。具体的な症状の原因調査には `bug-investigation`、未コミット差分のレビューには `strict-diff-review` が対応する。
+これまで `codebase-risk-scan` を指定していた限定監査も、対象を指定して `repo-risk-audit` を使う。具体的な症状の原因調査には `bug-investigation`、現在の差分の読み取り専用レビューには `strict-diff-review` を使う。直前の差分で手動・自動の片側に修正漏れがあれば `post-implementation-impact-recovery`、動作を保った実装後の整理には `post-implementation-refactor` を使う。
+
+今回見直した18件のうち、Go 向け4件（型の契約、共有状態、並行処理、パッケージ分割）、TypeScript、Next.js、Prisma、Rust/Tauri 向けの計8件は、案件の技術構成に応じて選ぶ。`goal-plan-author` は Codex Goal に渡す長い計画書を作る場合の選択肢とする。
 
 ここにある `skills/` は原本の置き場。特定の案件で使う Skill の配置先は、その案件の `.agents/skills/`。[Codex が Skills を読み込む場所](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
 

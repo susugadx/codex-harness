@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rust-first Tauri 境界設計"
+  short_description: "Rust と frontend の責務境界、Tauri command 境界を整理"
+  default_prompt: "Rust-first Tauri app の Rust / frontend / Tauri command 境界を確認して。"

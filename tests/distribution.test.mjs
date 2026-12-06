@@ -467,7 +467,7 @@ test('Restore refers to history within the state limit and can be interrupted an
   assert.ok(!existsSync(path.join(f.destination,policy)));
   const plan = run(f);
   rejected(plan,'PendingRecovery');
-  const recovery = succeeded(run(f,['-Mode','Recover','-ExpectedPlanDigest',plan.planDigest]));
+  const recovery = succeeded(run(f,['-Mode','Recover','-Scope','All','-ExpectedPlanDigest',plan.planDigest]));
   assert.equal(recovery.recovery,'Recovered');
   assert.equal(get(f.destination,policy),'x'.repeat(24*1024));
   assert.equal(succeeded(run(f,['-Mode','Restore'])).writes,4);
@@ -497,7 +497,7 @@ test('a killed Apply leaves a journal, Plan stays read-only and explicit recover
     put(f.source, `skills/example-skill/${name}`, `fixture-${index}\n`);
   }
   f.save();
-  await interrupt(f,'Apply',first);
+  await interrupt(f,'Apply',first.replace('000','001'));
   assert.ok(existsSync(path.join(f.destination, first)));
   assert.equal(readState(f.destination).pending.mode, 'Apply');
   assert.equal(readState(f.destination).history.length, 0);
@@ -506,17 +506,21 @@ test('a killed Apply leaves a journal, Plan stays read-only and explicit recover
   const pending = run(f);
   rejected(pending, 'PendingRecovery');
   assert.match(pending.planDigest,/^[0-9a-f]{64}$/);
-  const recover = ['-Mode','Recover','-ExpectedPlanDigest',pending.planDigest];
+  const recover = ['-Mode','Recover','-Scope','All','-ExpectedPlanDigest',pending.planDigest];
   rejected(run(f,['-Mode','Apply','-Scope','Policy','-ExpectedPlanDigest','0'.repeat(64)]),'PendingRecovery');
   rejected(run(f,['-Mode','Restore']),'PendingRecovery');
   rejected(run(f,['-Mode','Recover']),'PendingRecovery');
-  rejected(run(f,[...recover,'-Scope','Policy']),'PlanChanged');
-  rejected(run(f,['-Mode','Recover','-ExpectedPlanDigest','0'.repeat(64)]),'PlanChanged');
+  rejected(run(f,['-Mode','Recover','-ExpectedPlanDigest',pending.planDigest]),'PendingRecovery');
+  rejected(run(f,['-Mode','Recover','-Scope','Policy','-ExpectedPlanDigest',pending.planDigest]),'PlanChanged');
+  rejected(run(f,['-Mode','Recover','-Scope','All','-ExpectedPlanDigest','0'.repeat(64)]),'PlanChanged');
   rejected(run(f, ['-Mode', 'Verify']), 'PendingRecovery');
   assert.deepEqual(snapshot(f.destination), partial);
 
   put(f.destination, first, 'a post-interruption hand edit');
+  const edited = snapshot(f.destination);
   const conflict = run(f, recover);
+  assert.equal(conflict.recoveryWrites,0);
+  assert.deepEqual(snapshot(f.destination),edited);
   rejected(conflict, 'Conflict');
   assert.equal(conflict.recovery, 'Blocked');
   assert.equal(conflict.files.find(({ path }) => path === first).reason, 'destination-changed-during-interruption');

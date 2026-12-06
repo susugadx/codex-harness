@@ -91,3 +91,12 @@ test('追加予定の空ファイルとステージ済みを区別し、先頭�
   const digest=()=>targetIdentity(root,[name]).targetId;
   const before=digest();writeFileSync(path.join(root,name),'second');assert.notEqual(digest(),before);
 });
+
+test('Linux の Git ルート名の末尾空白を保持する',{skip:process.platform==='win32'},t=>{
+  const {root}=fixture(t);
+  const repo=path.join(root,'nested ');
+  mkdirSync(repo);
+  execFileSync('git',['-C',repo,'init','--quiet','--template=']);
+  writeFileSync(path.join(repo,'input'),'one');
+  assert.equal(targetIdentity(repo,['input']).files,1);
+});

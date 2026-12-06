@@ -503,3 +503,16 @@ test('the optional JSON schema specifies report shape with no grading answer or 
     }),
   }), { findings: [{ required: true }], improvementCandidates: [] });
 });
+
+test('回収未確認の検査後は後続の起動を拒否する', async t => {
+  for (const outcome of [{ error: { code: 'ETIMEDOUT' } }, { error: { code: 'ENOBUFS' } }, { signal: 'SIGTERM' }]) {
+    const args = await fixture(t);
+    let calls = 0;
+    const measure = fixtureMeasure(() => { calls++; return outcome; });
+    assert.equal((await measure(args.lab, args)).source, 'unobserved');
+    assert.equal((await measure(args.lab, args)).source, 'unobserved');
+    assert.equal(calls, 1);
+    const { requireCleanup } = await import('../scripts/lib/native-run.mjs');
+    assert.throws(() => requireCleanup(args.lab), /cleanup unverified/);
+  }
+});

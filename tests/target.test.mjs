@@ -45,3 +45,17 @@ test('実在のコミット基準にも対応し、空・不明・外部への�
   assert.throws(()=>targetIdentity(root,['boundary']));
 });
 import { fileURLToPath as newURLToPath } from 'node:url';
+
+test('作業先の実行ファイルや親プロセスの Git 設定で参照先が変わらない',t=>{
+  const {root,id} = fixture(t);
+  const original = id();
+  writeFileSync(path.join(root,'git.exe'),'invalid executable');
+  const saved = process.env.GIT_DIR;
+  try {
+    process.env.GIT_DIR = path.join(root,'does-not-exist');
+    assert.equal(id(),original);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = saved;
+  }
+});

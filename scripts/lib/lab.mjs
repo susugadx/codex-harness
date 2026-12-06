@@ -4,7 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { sha256 } from './target.mjs';
+import { gitExe, sha256 } from './target.mjs';
 
 export const source = fileURLToPath(new URL('../../',import.meta.url));
 export const model = 'gpt-6.2-sol', effort = 'high';
@@ -143,8 +143,8 @@ export function cleanEnv(lab) {
     'CODEX_WINDOWS_REGISTERED_CORE','CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY'])
     if (process.env[key]) env[key] = process.env[key];
   const sys = path.join(env.SystemRoot,'System32');
-  const git = execFileSync(path.join(sys,'where.exe'),['git.exe'],{encoding:'utf8'}).split(/\r?\n/)[0];
-  const shell = execFileSync(path.join(sys,'where.exe'),['pwsh.exe'],{encoding:'utf8'}).split(/\r?\n/)[0];
+  const git = gitExe;
+  const shell = execFileSync(path.join(sys,'where.exe'),['pwsh.exe'],{cwd:sys,encoding:'utf8'}).split(/\r?\n/)[0];
   env.PATH = [path.dirname(lab.executable),path.dirname(process.execPath),path.dirname(git),path.dirname(shell),sys,
     path.join(sys,'WindowsPowerShell/v1.0')].join(path.delimiter);
   const profile = path.join(lab.root,'profile');

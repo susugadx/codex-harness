@@ -14,11 +14,15 @@ export function relativeName(name) {
   return name;
 }
 
+// Windows では cwd に置かれた git.exe を実行しない。標準の Git for Windows を使う。
+export const gitExe = process.platform === 'win32'
+  ? path.join(process.env.ProgramFiles, 'Git', 'cmd', 'git.exe') : 'git';
 function git(root, args) {
-  // MXC では上位ディレクトリを開けない。固定した cwd を使い、個人設定は探索しない。
-  const env={...process.env,GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0'};
-  const output = execFileSync('git', ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
-    { cwd:root,env,stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  const output = execFileSync(gitExe, ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
+    { cwd:root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
   return new TextDecoder('utf-8', { fatal: true }).decode(output);
 }
 function entries(raw) { return raw.split('\0').filter(Boolean); }

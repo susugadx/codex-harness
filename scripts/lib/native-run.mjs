@@ -6,7 +6,7 @@ import { openCodex } from './codex-rpc.mjs';
 import { modelPermissions, profileName } from './windows-permissions.mjs';
 import { code, cleanEnv, effort, inside, model, physical, roles, source } from './lab.mjs';
 import { observeRole, observedUsage, spawned, itemsOf, bindActivity, permissionCommand, probeShapes, onlyParentContact, targetAndDenial } from './role-evidence.mjs';
-import { relativeName, sha256, targetIdentity } from './target.mjs';
+import { gitExe, relativeName, sha256, targetIdentity } from './target.mjs';
 
 const roleSchema = JSON.parse(readFileSync(path.join(source,'schemas/role-result.json'),'utf8'));
 const q = s => "'" + s.replaceAll("'","''") + "'";
@@ -33,7 +33,7 @@ export function jobRoot(lab,cwd) {
 }
 export function initializeGit(cwd) {
   if (!existsSync(path.join(cwd,'.git')))
-    execFileSync('git',['-C',cwd,'init','--quiet','--template='],{stdio:'pipe'});
+    execFileSync(gitExe,['-C',cwd,'init','--quiet','--template='],{stdio:'pipe'});
 }
 // 専用の CODEX_HOME だけで、同時に動く QA とレビューが同じ検証済み原本を参照する。
 const installed=new Map();

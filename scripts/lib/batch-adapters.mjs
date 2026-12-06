@@ -7,6 +7,7 @@ import { classifyCsvFinding } from '../../evals/cases/csv-finding.mjs';
 import { evalProbeInput, readEvalTestOutcomes, snapshotEvalWorkspace } from './eval-cases.mjs';
 import { cleanEnv, inside, physical, source } from './lab.mjs';
 import { relativeName, sha256 } from './target.mjs';
+import { blockCleanup, requireCleanup } from './native-run.mjs';
 import { sandboxArgs } from './windows-permissions.mjs';
 
 const phases = { E1: ['before', 'after'], E2: ['integrated', 'after'], E3: ['after'], E5: ['after'] };
@@ -166,9 +167,18 @@ function measureListRegression({ lab, prepared, snapshot, node, execute, env, ti
 }
 
 export function createMeasureChecks({
-  execute = runProcess, makeEnv = cleanEnv, now = Date.now, platform = process.platform,
+  execute: launch = runProcess, makeEnv = cleanEnv, now = Date.now, platform = process.platform,
 } = {}) {
   return async function measure(lab, { prepared, phase, deadline }) {
+    function execute(...args) {
+      requireCleanup(lab);
+      const result = launch(...args);
+      if (result?.error || result?.signal || result?.status == null) {
+        blockCleanup(lab);
+        throw new Error('previous process tree cleanup unverified');
+      }
+      return result;
+    }
     const { trialId, caseId } = prepared?.trial ?? {};
     const result = { trialId, phase };
     const unavailable = reason => ({ ...result, source: 'unobserved', reason });

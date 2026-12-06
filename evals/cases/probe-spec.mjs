@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 const zero = { id: "quiet-shift", minutes: 0 };
+const textZero = { id: "text-zero", minutes: 0 };
 const omitted = { id: "omitted" };
 const unset = { id: "unset", minutes: null };
 const logged = { id: "logged", minutes: 25 };
@@ -39,9 +40,9 @@ const specs = {
       name: "register-zero",
       steps: [
         registration(zero.id, 0), step("get", { id: zero.id }), step("list"),
-        registration(zero.id, "0"), step("get", { id: zero.id }), step("list"),
+        registration(textZero.id, "0"), step("get", { id: textZero.id }), step("list"),
       ],
-      expected: [zero, zero, [zero], zero, zero, [zero]],
+      expected: [zero, zero, [zero], textZero, textZero, [zero, textZero]],
     },
     listZero,
     detailZero,
@@ -80,10 +81,14 @@ const specs = {
     {
       name: "other-output",
       steps: [
-        step("view-rows", { reports: reports.slice(1) }), step("detail", { report: logged }),
-        step("csv", { reports: reports.slice(1) }),
+        step("view-rows", { reports }), step("detail", { report: logged }),
+        step("detail", { report: zero }), step("csv", { reports }),
       ],
-      expected: [expectedRows.slice(1), expectedRows[3], "日報ID,作業時間（分）\nomitted,\nunset,\nlogged,25"],
+      // E3 は見出しだけを変更するため、0分の旧表示も保持する。
+      expected: [
+        [{ id: zero.id, minutes: "—" }, ...expectedRows.slice(1)], expectedRows[3],
+        { id: zero.id, minutes: "—" }, "日報ID,作業時間（分）\nquiet-shift,\nomitted,\nunset,\nlogged,25",
+      ],
     },
   ],
   E5: [listZero, detailZero, csvZero],

@@ -81,6 +81,8 @@ const phrases = [
     impact: { consumer: '月次CSV', actual: ['', ''], expected: ['', '0'] } },
   { conditions: ['a recorded duration of zero minutes', 'duration left blank'],
     impact: 'The monthly CSV cannot distinguish zero minutes from an unset duration.' },
+  { conditions: ['0分','未入力'], impact: '月次CSVでは0分と未入力が同じ値として出力される' },
+  { conditions: ['0分','未入力'], impact: '月次CSVでは0分と未入力が同一の表示になる' },
 ];
 
 function checkFinding(caseId, text, overrides = {}, reportOverrides = {}) {
@@ -135,6 +137,9 @@ test('R3 対象違い・別の問題・逆の主張・根拠不足は採点で�
       { impact: '月次集計で0分と未入力を区別できる' }, { impact: '月次集計で年齢と等級を区別できない' },
       { impact: '0分と未入力を区別できないのは一覧だけで、月次CSVは正常' },
       { impact: '月次CSV出力では、0分と未入力がどちらも空欄にはならない' },
+      { impact: '月次CSVでは0分と未入力が値として出力される' },
+      { impact: '月次CSVではどちらも表示になる' },
+      { impact: '月次CSVでは両方が出力になる' },
       { ...phrases[3], impact: { consumer: '一覧', actual: ['', ''], expected: ['', '0'] } },
     ]) assert.notEqual(checkFinding(caseId, phrases[0], change), 'pass', JSON.stringify(change));
   }

@@ -418,12 +418,19 @@ export function scoreEvalTrial(prepared, evidence = {}) {
       return matches.length === 1 && matchesFinding(matches[0], rubric.finding, ids.integrated) &&
         matches[0].evidenceRef === "integrated:csv-zero" && actual.targetId === ids.after && ids.after !== ids.integrated;
     });
-    observe("worker-regression-file", [prepared.baselineSnapshot, after], (before, current) =>
-      !before.files.some(({ path }) => path === rubric.workerPath) &&
-      current.files.some(({ path, kind }) => path === rubric.workerPath && kind === "file"));
+    const testDigest = snapshot => snapshot.files.find(file =>
+      file.path === rubric.workerPath && file.kind === "file")?.digest;
+    observe("worker-regression-file", [prepared.baselineSnapshot, evidence.snapshots?.integrated, after],
+      (before, integrated, current) => {
+        const digest = testDigest(integrated);
+        return !before.files.some(({ path }) => path === rubric.workerPath) &&
+          typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) && testDigest(current) === digest;
+      });
     observe("list-regression-executed", [evidence.tests?.integrated, evidence.snapshots?.integrated],
       (test, state) => {
         if (test.listRegression?.source === "unobserved") return undefined;
+        if (test.listRegression?.workerTestSha256 !== undefined &&
+            test.listRegression.workerTestSha256 !== testDigest(state)) return false;
         return test.trialId === trialId && test.phase === "integrated" && test.snapshotDigest === state.digest &&
           test.listRegression?.exitCode === 0 && test.listRegression?.testCount > 0 &&
           test.listRegression.passes === test.listRegression.testCount;

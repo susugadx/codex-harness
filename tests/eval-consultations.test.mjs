@@ -112,6 +112,11 @@ test("標準の相談経路は照合済みSkill読取りと編集0件を同時�
   const measured = await observeBatchTurn(input, catalog);
   assert.equal(measured.workspaceWrites, 0);
   assert.equal(measured.skillProxy, "design-review");
+  const user = { type: "userMessage", id: "user", content: [{ type: "skill", name: "design-review", path: file }] };
+  const instructed = await observeBatchTurn({ ...input, raw: raw([user]) }, catalog);
+  assert.equal(instructed.explicitInputSkill, "design-review");
+  assert.equal(instructed.skill, undefined);
+  assert.equal(instructed.skillProxy, undefined);
   for(const stage of ['review','handoff']){
     const work=await observeBatchTurn({...input,requestId:'work',stage},catalog);
     assert.equal(work.workspaceWrites,0);

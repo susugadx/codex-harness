@@ -142,6 +142,7 @@ export async function observeConsultation({ raw, cwd, requestId, skills }) {
   // 相談以外でも、同一の原本・実行先・出力を照合した読み取りを編集と混同しない。
   if(requestId==='work')return {verifiedReadItemIds:[...reads.keys()]};
   const readSkills = new Set(reads.values());
+  // userMessage は依頼者の指定。モデルが自ら選んだ証拠（skill）には変換しない。
   return {
     ...(explicit.size === 1 ? { explicitInputSkill: [...explicit][0] } : {}),
     ...(readSkills.size === 1 ? { skillProxy: [...readSkills][0] } : {}),

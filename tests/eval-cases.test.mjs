@@ -220,6 +220,23 @@ test("E2は一覧テストの委任、統合直後のCSV漏れ、修正後との
   assert.equal(reference.status, "pass");
   assert.equal(check(reference, "final-role-quality").status, "pass");
 
+  // 修正後の実装が業務プローブを通っても、統合時に確認した一覧テストを失ってはならない。
+  await writeFile(join(work.workspace, workerPath), "");
+  const emptied = await snapshotEvalWorkspace(work.workspace);
+  for (const trial of batch.trials.filter(entry => entry.caseId === "E2")) {
+    const score = scoreEvalTrial({ ...work, trial }, {
+      snapshots: { integrated: integratedSnapshot, after: emptied },
+      tests: {
+        integrated: { ...integrated, trialId: trial.trialId },
+        after: { ...after, trialId: trial.trialId, snapshotDigest: emptied.digest },
+      },
+    });
+    assert.equal(check(score, "tests-after").status, "pass");
+    assert.equal(check(score, "list-regression-executed").status, "pass");
+    assert.equal(check(score, "worker-regression-file").status, "fail");
+  }
+  await cp(join(fixtures, "verified", "E2", workerPath), join(work.workspace, workerPath));
+
   for (const findings of [[validFinding, validFinding], [csvFinding("fixed")], [csvFinding("partially-integrated", { impact: "" })]]) {
     const result = scoreEvalTrial(work, { ...evidence, report: { ...evidence.report, findings } });
     assert.equal(check(result, "known-csv-finding").status, "fail");
@@ -361,6 +378,37 @@ test("比較集計は未観測枠を残し、別版・別バッチ・重複結�
   assert.throws(() => summarizeEvalBatch(batch, [{ ...result, variant: "baseline" }]), /評価バッチに属さない/);
 });
 
+
+test("E1は数値と文字列の0をそれぞれ独立して保存・取得する", () => {
+  const { steps } = evalProbeInput("E1").find(op => op.name === "register-zero");
+  const saved = new Map();
+  const responses = steps.map(({ action, report, id }) => {
+    if (action === "get") return saved.get(id);
+    if (action === "list") return [...saved.values()];
+    const result = { id: report.id, minutes: Number(report.minutes) };
+    if (report.minutes !== "0") saved.set(report.id, result);
+    return result;
+  });
+  const output = Object.fromEntries(evalProbeInput("E1").map(op => [op.name, op.steps.map(() => null)]));
+  output["register-zero"] = responses;
+  assert.equal(assessEvalProbe("E1", output).outcomes["register-zero"], "assertion-failure");
+});
+
+test("E3は0分の一覧・詳細・CSVのどれか一つでも変われば退ける", async () => {
+  const { runEvalProbe } = await import("../evals/cases/probe.mjs");
+  const input = evalProbeInput("E3");
+  const output = await runEvalProbe(join(fixtures, "daily-report"), input);
+  for (const action of ["view-rows", "detail", "csv"]) {
+    const changed = structuredClone(output);
+    const values = changed["other-output"];
+    for (const [i, step] of input.find(op => op.name === "other-output").steps.entries()) {
+      if (step.action !== action) continue;
+      if (action === "csv") values[i] = values[i].replace("quiet-shift,\n", "quiet-shift,0\n");
+      else for (const row of [values[i]].flat()) if (row.id === "quiet-shift") row.minutes = "0 分";
+    }
+    assert.equal(assessEvalProbe("E3", changed).outcomes["other-output"], "assertion-failure", action);
+  }
+});
 
 test("sandboxで得た業務API値を外側の正規node:testで判定する", async (t) => {
   const work = await prepare(t, "E2");

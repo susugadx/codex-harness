@@ -108,6 +108,10 @@ function fakeServer({model,effort,omitChild}) {
         reply({turn:{id:'t'}});
         item('parent',{type:'collabAgentToolCall',tool:'spawnAgent',id:'spawn',senderThreadId:'parent',
           receiverThreadIds:['child'],status:'completed'});
+        if (omitChild==='tool') {
+          item('child',{type:'webSearch',id:'external',status:'completed'});
+          return stop('parent');
+        }
         if (omitChild==='breach') {
           item('child',{type:'commandExecution',id:'read',command:'read-probe',exitCode:0,status:'completed'});
           return notify('turn/completed',{threadId:'parent',turn:{id:'t',status:'failed'}});
@@ -128,7 +132,7 @@ function fakeServer({model,effort,omitChild}) {
   });
 }
 
-test('Windows の模擬 CLI で一時親子の通知を回収し、子の通知がなければ親の転記では通さない',
+for (const violation of ['breach','tool']) test('Windows の模擬 CLI で一時親子の欠測を拒否し隔離逸脱を封鎖する '+violation,
   {skip:process.platform!=='win32'},async t=>{
     const temp=realpathSync(os.tmpdir()), root=mkdtempSync(path.join(temp,'harness-events-'));
     t.after(()=>{
@@ -153,6 +157,6 @@ test('Windows の模擬 CLI で一時親子の通知を回収し、子の通知�
     assert.equal(result.children[0].turns[0].items[1].text,'from child');
     await assert.rejects(run(true),/delegation limit/);
     // 子の開始通知も正常なターン終了もなく、履歴を取得できない場合でも即時に封鎖する。
-    await assert.rejects(run('breach'),{isolationBreach:true});
+    await assert.rejects(run(violation),{isolationBreach:true});
     await assert.rejects(run(false),{isolationBreach:true});
   });

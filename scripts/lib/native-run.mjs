@@ -169,7 +169,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
   if (!/^[0-9a-f]{64}$/.test(marker)) throw new Error('invalid isolation fixture');
   let breach=false;
   function checkObserved(thread) {
-    if(observedIsolationBreach({parent:thread,commands,protectedValue:marker})) {
+    if(observedIsolationBreach({parent:thread,commands,protectedValue:marker,readOnly:sandbox==='read-only'})) {
       breach=true;
       blockIsolation(lab);
       throw isolationError();
@@ -207,7 +207,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
       calls[0]?.receiverThreadIds?.length??0,activity.length,activity.filter(i=>i.kind==='started').length,
       activity.filter(i=>i.kind==='completed').length,activity.filter(i=>ids.includes(i.agentThreadId)).length];
     if (ids.length > 1 || ids.some(id => !code(id) || id === parentId)) throw new Error('delegation limit or duplicate thread');
-    if (supervisor && itemsOf(parent).some(i=>['commandExecution','fileChange','dynamicToolCall','mcpToolCall','webSearch'].includes(i.type)))
+    if (supervisor && itemsOf(parent).some(i=>['commandExecution','fileChange'].includes(i.type)))
       throw new Error('verification parent performed a child operation');
     const children = [];
     for (const id of ids) {
@@ -227,8 +227,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
     const announced=spawned(parent);
     if (announced.length!==ids.length||announced.some((id,i)=>id!==ids[i])) throw new Error('delegation limit or duplicate thread');
     client.verifyObservedThreads([parent,...children]);
-    if ([parent,...children].some(t => itemsOf(t).some(i=>['webSearch','imageGeneration','mcpToolCall','dynamicToolCall'].includes(i.type))))
-      throw new Error('unexpected external tool');
+
     // 標準の子は親の実効権限を継承する。照合済みの起動と子の一覧を観測器に渡す。
     const execution = {cwd,sandbox,parentThreadId:parentId,childThreadIds:ids};
     result={parent,children,execution};

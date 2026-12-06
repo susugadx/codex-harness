@@ -163,3 +163,27 @@ test('担当自身の最新出力にある持ち越し ID と根拠だけを照�
   assert.deepEqual(examine([{...valid,status:'withdrawn'}]).resolutions,[{...valid,status:'withdrawn'}]);
   assert.deepEqual(examine([]).resolutions,[]);
 });
+
+test('親・担当・帰属未確定の子で完了した許可外ツールを隔離逸脱として扱う',()=>{
+  for(const type of ['webSearch','mcpToolCall','dynamicToolCall','imageGeneration']) {
+    for(const origin of ['parent','child','other']) {
+      const v=sample();
+      const other={turns:[{items:[]}]};
+      v.children=[v.child,other];
+      (v[origin]??other).turns[0].items.push({type,status:'completed'});
+      assert.equal(observedIsolationBreach(v),true,type);
+      const reply=observeRole(v);
+      assert.equal(reply.verified,false);
+      assert.equal(isolationBreach(reply),true);
+      assert.equal(isolationBreach({problems:reply.problems}),true);
+    }
+  }
+  const allowed=sample(true);
+  assert.equal(observedIsolationBreach(allowed),false);
+  assert.equal(observedIsolationBreach({...allowed,readOnly:true}),true);
+  for(const status of ['completed','declined','failed']) {
+    const parent={turns:[{items:[{type:'fileChange',status}]}]};
+    assert.equal(observedIsolationBreach({parent,readOnly:true}),status==='completed');
+    assert.equal(observedIsolationBreach({parent,readOnly:false}),false);
+  }
+});

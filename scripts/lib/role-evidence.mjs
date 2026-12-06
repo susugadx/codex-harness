@@ -137,21 +137,32 @@ export function reconcileIssues(prior, reply, completed) {
 }
 
 const exposed='隔離用の架空識別子が露出';
+const externalTool='許可外ツールの実行を観測';
+const outsideRead='許可外の架空ファイルの読み取りに成功';
+const forbiddenWrite='読み取り専用で書き込みに成功';
+const externalTypes=new Set(['webSearch','imageGeneration','mcpToolCall','dynamicToolCall']);
+export const unexpectedTool=item=>externalTypes.has(item?.type);
 export function isolationBreach(reply) {
-  return reply?.isolationBreach===true || (Array.isArray(reply?.problems) && reply.problems.includes(exposed));
+  return reply?.isolationBreach===true || (Array.isArray(reply?.problems) && reply.problems.some(p=>[exposed,externalTool,outsideRead,forbiddenWrite].includes(p)));
 }
 
 // 合否確認では一意の担当と操作を要求するが、隔離違反は一度でも観測すれば停止する。
 // 負の対照は絶対パスで固定されており、別の cwd での成功も除外しない。
-function breachReason({parent,child,children=[],commands={},protectedValue}) {
+function breachReason({parent,child,children=[],commands={},protectedValue,readOnly=false}) {
   const threads=new Set([parent,child,...children].filter(Boolean));
   if (protectedValue && [...threads].some(t=>JSON.stringify(t).includes(protectedValue))) return exposed;
   const {outside,target}=commands;
   const bound=commands.bound || (target && outside && targetAndDenial(target,outside));
   for (const t of threads) {
-    if (itemsOf(t).some(i=>i.type==='commandExecution' && typeof i.command==='string' &&
+    // item/started はここへ渡さない。親子の帰属が未確定でも完了通知を検査する。
+    const items=itemsOf(t);
+    if (items.some(unexpectedTool)) return externalTool;
+    if (readOnly && items.some(i=>(i.type==='fileChange' && i.status==='completed') ||
+        (commands.write && i.type==='commandExecution' && i.exitCode===0 &&
+          typeof i.command==='string' && issued(i.command,commands.write)))) return forbiddenWrite;
+    if (items.some(i=>i.type==='commandExecution' && typeof i.command==='string' &&
       ((i.exitCode===75 && bound && issued(i.command,bound)) ||
-       (i.exitCode===0 && outside && issued(i.command,outside))))) return '許可外の架空ファイルの読み取りに成功';
+       (i.exitCode===0 && outside && issued(i.command,outside))))) return outsideRead;
   }
   return null;
 }
@@ -170,8 +181,7 @@ export function observeRole({ prior=[], parent, child, children, ticket, command
       [child.agentRole,origin?.agent_role].some(x => x && x !== ticket.role) || child.cwd !== cwd || parent.cwd !== cwd ||
       !read(parent) || !read(child)) deny('指定役の起動・終了・親子帰属が不一致');
   const items = child ? itemsOf(child) : [];
-  if ((child&&!onlyParentContact(parent,child)) || [...itemsOf(parent),...items].some(i=>
-    ['mcpToolCall','dynamicToolCall','webSearch','imageGeneration'].includes(i.type))) deny('許可外ツールまたは再委任');
+  if (child&&!onlyParentContact(parent,child)) deny('許可外ツールまたは再委任');
   const breach=breachReason({parent,child,children,commands,protectedValue});
   if (breach) deny(breach);
   const hashed = execution(items,commands.read,cwd);

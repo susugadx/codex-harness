@@ -1,5 +1,6 @@
 """Run the pinned upstream validator and verify the two local role definitions."""
 import hashlib
+import json
 import sys
 import tempfile
 import tomllib
@@ -13,6 +14,16 @@ CLOUDFLARE_SOURCE = "60147cbb773649eadca89cee92b4e0caf02234b4"
 CLOUDFLARE_HASH = "99be50a67ea1dbae086af3f2bac668c38dd57f71b25ed11f754827a7f206a89d"
 EXPECTED = ("Unexpected fields in frontmatter: references. Only "
             "['allowed-tools', 'compatibility', 'description', 'license', 'metadata', 'name'] are allowed.")
+
+
+def pinned_origin(manifest):
+    origin = manifest["origins"]["cloudflare"]
+    entries = [a for a in manifest["artifacts"] if a["kind"] == "skill" and a["id"] == "cloudflare"]
+    return (len(entries) == 1 and entries[0]["origin"] == "cloudflare"
+            and entries[0]["sourceRoot"] == "skills/cloudflare" and "SKILL.md" in entries[0]["files"]
+            and origin["repository"] == "https://github.com/cloudflare/skills"
+            and origin["revision"] == CLOUDFLARE_SOURCE and origin["license"] == "Apache-2.0"
+            and origin["notice"] == "licenses/cloudflare-skills.txt")
 
 
 def validate():
@@ -30,7 +41,7 @@ def validate():
         normalized = file.read_bytes().replace(b"\r\n", b"\n")
         if (file.parent.name == "cloudflare" and result.exit_code == 1 and diagnostics == [EXPECTED]
                 and hashlib.sha256(normalized).hexdigest() == CLOUDFLARE_HASH
-                and CLOUDFLARE_SOURCE in (ROOT / "distribution/manifest.json").read_text(encoding="utf-8-sig")
+                and pinned_origin(json.loads((ROOT / "distribution/manifest.json").read_text(encoding="utf-8-sig")))
                 and (ROOT / "licenses/cloudflare-skills.txt").is_file()):
             exceptions += 1
         else:

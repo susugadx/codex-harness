@@ -15,7 +15,7 @@ export function relativeName(name) {
 }
 
 // Windows では cwd に置かれた git.exe を実行しない。標準の Git for Windows を使う。
-const gitExe = process.platform === 'win32'
+export const gitExe = process.platform === 'win32'
   ? path.join(process.env.ProgramFiles, 'Git', 'cmd', 'git.exe') : 'git';
 function git(root, args) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
@@ -23,7 +23,7 @@ function git(root, args) {
   env.GIT_CONFIG_NOSYSTEM = '1';
   const output = execFileSync(gitExe, ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
     { cwd:root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
-  return new TextDecoder('utf-8', { fatal: true }).decode(output);
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output);
 }
 function entries(raw) { return raw.split('\0').filter(Boolean); }
 function splitEntry(record) {
@@ -36,10 +36,13 @@ export function checkedFile(root, name) {
   for (const part of relativeName(name).split('/')) {
     file = path.join(file, part);
     try {
-      if (lstatSync(file).isSymbolicLink()) throw new Error('linked target is unverified');
+      const entry = lstatSync(file);
+      if (entry.isSymbolicLink()) throw new Error('linked target is unverified');
+      if (entry.isFile() && file !== path.join(root,name)) return null;
     } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   }
   const stat = lstatSync(file);
+  if (stat.isDirectory()) return null;
   if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('unsupported target file');
   return file;
 }
@@ -65,7 +68,10 @@ export function targetIdentity(directory, scope) {
     if (index.has(name) || !fields.endsWith(' 0')) throw new Error('unmerged index');
     index.set(name, fields);
   }
-  const others = entries(git(root, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths])).map(relativeName);
+  // add -N の空 blob と、本当にステージした空ファイルを区別する。
+  const staged = entries(git(root, ['diff','--cached','--ita-invisible-in-index','--no-ext-diff','--no-textconv',
+    '--no-renames','--name-only','-z','--',...paths])).map(relativeName).sort();
+  const others = entries(git(root, ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z', '--', ...paths])).map(relativeName);
   const names = [...new Set([...head.keys(), ...index.keys(), ...others])].sort();
   if (!names.length || names.length > 10000) throw new Error('empty or oversized scope');
   if (paths.some(p => !names.some(n => n === p || n.startsWith(p + '/')))) throw new Error('scope missing or ignored');
@@ -75,5 +81,5 @@ export function targetIdentity(directory, scope) {
     return [name, head.get(name) ?? null, index.get(name) ?? null,
       file ? sha256(readFileSync(file)) : null, file && process.platform !== 'win32' ? lstatSync(file).mode & 0o111 : 0];
   });
-  return { base, targetId: sha256(JSON.stringify([1, base, paths, records])), files: records.length };
+  return { base, targetId: sha256(JSON.stringify([2, base, paths, records, staged])), files: records.length };
 }

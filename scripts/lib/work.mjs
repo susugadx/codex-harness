@@ -63,6 +63,11 @@ export function reserve(work, {
   if (kind === 'fix' && writers.includes(role) &&
       limitReached('fixes',a=>a.kind === kind && writers.includes(a.role))) throw new Error('fix limit reached');
   if (kind === 'infra-retry' && limitReached('infraRetries',a=>a.kind === kind)) throw new Error('retry limit reached');
+  if (kind === 'infra-retry') {
+    const previous = sameTask.at(-1);
+    if (!previous || !['failed','stopped'].includes(previous.state) || previous.targetId !== targetId)
+      throw new Error('infra retry requires an unsuccessful attempt on the same target');
+  }
   if (kind === 'fix' && role === 'harness-qa' &&
       limitReached('fixes',a=>a.role === role && a.kind === kind)) throw new Error('recheck limit reached');
   if ((kind !== 'initial' || progress !== undefined) && (!digest(progress) || sameTask.some(a=>a.progress===progress)))

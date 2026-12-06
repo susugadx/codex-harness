@@ -414,6 +414,19 @@ test('an actual Windows sharing violation rolls back earlier file changes', { sk
   assert.equal(succeeded(run(f, ['-Mode', 'Apply'])).writes, 2);
 });
 
+test('Apply and Restore preserve pre-existing staging files without a journal', (t) => {
+  const f = fixture(t);
+  const directory = path.join(f.destination,'backups/harness-sync');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  put(f.destination, 'backups/harness-sync/stage.tmp', 'unrelated');
+  const original = snapshot(directory);
+  assert.equal(succeeded(run(f, ['-Mode', 'Apply'])).writes, 4);
+  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 4);
+  const after = snapshot(directory);
+  delete after['state.json'];
+  assert.deepEqual(after, original);
+});
+
 test('a killed Apply leaves a journal, Plan stays read-only and retry recovers the partial transaction', { timeout: 45000 }, async (t) => {
   const f = fixture(t);
   const artifact = f.manifest.artifacts.find(({ kind }) => kind === 'skill');
@@ -441,6 +454,7 @@ test('a killed Apply leaves a journal, Plan stays read-only and retry recovers t
   }
   assert.equal(readState(f.destination).pending.mode, 'Apply');
   assert.equal(readState(f.destination).history.length, 0);
+  put(f.destination, 'backups/harness-sync/stage.tmp', 'not part of the interrupted operation');
   const partial = snapshot(f.destination);
   rejected(run(f), 'PendingRecovery');
   rejected(run(f, ['-Mode', 'Verify']), 'PendingRecovery');
@@ -457,6 +471,7 @@ test('a killed Apply leaves a journal, Plan stays read-only and retry recovers t
   put(f.destination, first, 'fixture-0\n');
   const applied = succeeded(run(f, ['-Mode', 'Apply']));
   assert.equal(applied.recovery, 'Recovered');
+  assert.equal(get(f.destination, 'backups/harness-sync/stage.tmp'), 'not part of the interrupted operation');
   assert.equal(applied.writes, 154);
   const verified = succeeded(run(f, ['-Mode', 'Verify']));
   assert.equal(verified.files.length, 154);

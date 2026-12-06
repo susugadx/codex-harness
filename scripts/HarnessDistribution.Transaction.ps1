@@ -144,40 +144,37 @@ function New-SyncApplyChanges([string] $Root, [string] $SourceRoot, $Inventory, 
     if ($manifest.hash -cne $Inventory.hash) { throw 'manifest-changed-since-plan' }
 }
 
-function Remove-SyncStagingFile([string] $Stage) {
-    $attributes = Get-SyncPathAttributes $Stage
-    if ($null -ne $attributes) {
-        if ($attributes.HasFlag([IO.FileAttributes]::Directory) -or $attributes.HasFlag([IO.FileAttributes]::Device)) {
-            throw 'invalid-staging-file'
-        }
-        [IO.File]::Delete($Stage)
-    }
-}
-
 function Set-SyncAtomicFile {
-    param([string] $Path, [byte[]] $Bytes, [string] $Stage, [bool] $Replace, [switch] $CheckHash, $ExpectedHash)
+    param([string] $Root, [string] $Path, [byte[]] $Bytes, [bool] $Replace, [switch] $CheckHash, $ExpectedHash)
+    # 強制終了で残ったファイルは所有者を判定できない。再開時も新しい名前を排他的に確保する。
+    $stage = Get-SyncChildPath $Root ('backups/harness-sync/stage-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $null = Get-SyncPathAttributes $Path
-    $null = Get-SyncPathAttributes $Stage
+    $null = Get-SyncPathAttributes $stage
     $directory = [IO.Path]::GetDirectoryName($Path)
     $null = [IO.Directory]::CreateDirectory($directory)
-    $stream = [IO.File]::Open($Stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
-        $stream.Write($Bytes)
-        $stream.Flush($true)
-    } finally {
-        $stream.Dispose()
+        try {
+            $stream.Write($Bytes)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+        if ($CheckHash) {
+            if ((Get-SyncFile $Path).hash -cne $ExpectedHash) { throw 'destination-changed-during-operation' }
+        } else {
+            $null = Get-SyncPathAttributes $Path
+        }
+        [IO.File]::Move($stage, $Path, $Replace)
+    } catch {
+        $null = Get-SyncPathAttributes $stage
+        [IO.File]::Delete($stage)
+        throw
     }
-    if ($CheckHash) {
-        if ((Get-SyncFile $Path).hash -cne $ExpectedHash) { throw 'destination-changed-during-operation' }
-    } else {
-        $null = Get-SyncPathAttributes $Path
-    }
-    [IO.File]::Move($Stage, $Path, $Replace)
 }
 
 function Save-SyncState([string] $Root, $State) {
     $path = Get-SyncChildPath $Root 'backups/harness-sync/state.json'
-    $stage = Get-SyncChildPath $Root 'backups/harness-sync/stage.tmp'
     $bytes = $syncUtf8.GetBytes((ConvertTo-Json -InputObject $State -Depth 20 -Compress))
     if ($bytes.Length -gt $syncStateLimit) { throw 'state-too-large' }
     $null = Get-SyncPathAttributes $path
@@ -191,8 +188,7 @@ function Save-SyncState([string] $Root, $State) {
             throw 'backup-directory-must-be-private'
         }
     }
-    Remove-SyncStagingFile $stage
-    Set-SyncAtomicFile $path $bytes $stage $true
+    Set-SyncAtomicFile $Root $path $bytes $true
 }
 
 function Set-SyncManagedFile([string] $Root, $Change, [switch] $Undo) {
@@ -210,8 +206,7 @@ function Set-SyncManagedFile([string] $Root, $Change, [switch] $Undo) {
         $null = Get-SyncPathAttributes $path
         [IO.File]::Delete($path)
     } else {
-        $stage = Get-SyncChildPath $Root 'backups/harness-sync/stage.tmp'
-        Set-SyncAtomicFile $path ([Convert]::FromBase64String($newBytes)) $stage ($null -ne $oldHash) -CheckHash -ExpectedHash $oldHash
+        Set-SyncAtomicFile $Root $path ([Convert]::FromBase64String($newBytes)) ($null -ne $oldHash) -CheckHash -ExpectedHash $oldHash
     }
 }
 
@@ -230,7 +225,6 @@ function Undo-SyncPending([string] $Root, $State) {
             }
         }
     )
-    Remove-SyncStagingFile (Get-SyncChildPath $Root 'backups/harness-sync/stage.tmp')
     for ($index = $completed.Count - 1; $index -ge 0; $index--) {
         Set-SyncManagedFile $Root $completed[$index] -Undo
     }

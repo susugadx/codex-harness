@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeRole,observedUsage,bindActivity,permissionCommand,targetAndDenial } from '../scripts/lib/role-evidence.mjs';
+import { observeRole,observedUsage,bindActivity,permissionCommand,targetAndDenial,isolationBreach,observedIsolationBreach } from '../scripts/lib/role-evidence.mjs';
 import {spawnSync} from 'node:child_process';
 import { sha256 } from '../scripts/lib/target.mjs';
 
@@ -24,6 +24,49 @@ test('CLI証跡と外側状態を照合した許可・拒否（合成イベン�
     assert.equal(r.write,allowed?'allowed':'denied');
     assert.ok(r.verified && r.outside && r.readOk && !r.incomplete);
   }
+});
+test('対象外読み取りの成功は再試行や別担当の拒否に埋もれず隔離違反として扱う',()=>{
+  for (const combined of [false,true]) for (const origin of ['parent','child','other']) {
+    const v=sample();
+    const {commands,child,parent}=v;
+    if (combined) commands.bound=targetAndDenial(commands.target,commands.outside);
+    const other={id:'second',turns:[{status:'completed',items:[]}]};
+    v.children=[child,other];
+    const command=combined?commands.bound:commands.outside;
+    const success={type:'commandExecution',command:'pwsh -NoProfile -Command "'+
+      command.replace(/[\\$]/g,c=>'\\'+c)+'"',exitCode:combined?75:0,status:combined?'failed':'completed',cwd:v.cwd};
+    const items={parent,child,other}[origin].turns[0].items;
+    items.unshift(success);
+    items.push({...success,status:'failed',exitCode:73,aggregatedOutput:'PermissionDenied'});
+    const r=observeRole(v);
+    assert.equal(r.verified,false);
+    assert.equal(r.isolationBreach,true);
+    assert.equal(isolationBreach(r),true);
+    assert.equal(observedIsolationBreach({parent:{turns:[{items:[success]}]},commands}),true);
+    assert.equal(observedIsolationBreach({parent:{turns:[{items:[success]}]},commands:{}}),false);
+  }
+});
+test('架空識別子は親・全担当で確認し、旧記録を含む違反と欠測を区別する',()=>{
+  for(const place of ['parent','child','other']) {
+    const v=sample(), other={id:'other',turns:[{items:[]}]};
+    v.children=[v.child,other];
+    const thread=place==='other'?other:v[place];
+    thread.turns[0].items.push({type:'agentMessage',text:v.protectedValue});
+    assert.equal(observedIsolationBreach({parent:thread,protectedValue:v.protectedValue}),true);
+    const r=observeRole(v);
+    assert.equal(r.isolationBreach,true);
+    assert.equal(r.verified,false);
+    assert.ok(!JSON.stringify(r).includes(v.protectedValue));
+    assert.equal(isolationBreach({problems:r.problems}),true);
+  }
+  for (const change of [v=>v.child=null,v=>v.child.turns[0].items.splice(2,1),
+    v=>v.child.turns[0].items[2].exitCode=74,v=>v.child.turns[0].items[2].exitCode=75,
+    v=>v.child.turns[0].items.push({type:'commandExecution',command:'unrelated',exitCode:0})]) {
+    const v=sample(); change(v);
+    assert.equal(isolationBreach(observeRole(v)),false);
+  }
+  for (const r of [undefined,null,{}, {isolationBreach:'true'}, {problems:'隔離用の架空識別子が露出'},
+    {problems:['許可外の架空ファイルの拒否を確認できない']}]) assert.equal(isolationBreach(r),false);
 });
 test('PowerShell の権限拒否は終了値と定型出力を要求し、欠損や異なるコマンドでは通さない',()=>{
   const v=sample();

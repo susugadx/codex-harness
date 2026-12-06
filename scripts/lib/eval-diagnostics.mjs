@@ -6,7 +6,7 @@ import {sha256} from './target.mjs';
 import {scoreEvalTrial} from './eval-cases.mjs';
 
 function requireValid(ok){if(!ok)throw Error('invalid eval evidence');}
-const reasons='turn-incomplete unexpected-or-unverified-delegation unexpected-tool final-report-unavailable deadline-reached workspace-observation-incomplete git-base-changed target-unidentified test-observation-mismatch test-observation-incomplete read-only-phase-changed-workspace retryable-infrastructure observation-failed'.split(' ');
+const reasons='turn-incomplete unexpected-or-unverified-delegation unexpected-tool final-report-unavailable deadline-reached workspace-observation-incomplete git-base-changed target-unidentified test-observation-mismatch test-observation-incomplete read-only-phase-changed-workspace retryable-infrastructure observation-failed isolation-breach'.split(' ');
 const errors=['turn events','turn did not complete','different turn','delegation limit','parent performed','provenance',
   'thread/read rejected','effective settings','cleanup','deadline','target changed','unexpected external tool','untrusted role','pipe closed',
   '指定役の起動','指定役の読み取り','対象再計算','架空ファイル','構造化結果','許可外ツール','識別子が露出'];

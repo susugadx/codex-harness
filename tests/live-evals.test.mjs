@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createEvalBatch, runEvalChecks, snapshotEvalWorkspace } from "../scripts/lib/eval-cases.mjs";
 import { runLiveEvalBatch } from "../scripts/lib/live-evals.mjs";
+import { detailsOf } from "../scripts/lib/eval-diagnostics.mjs";
 import { evalJournal, observeBatchTurn, readInstructions } from "../scripts/lib/run-batch.mjs";
 import { workerTestCommand } from "../scripts/lib/batch-adapters.mjs";
 
@@ -203,6 +204,59 @@ test("標準観測経路のworker帰属は同じ統合スナップショット�
     });
     assert.equal(result.trials[0].score.checks.find(({id}) => id === "worker-list-delegation").status,
       different ? "unobserved" : "pass");
+  }
+});
+
+test("拒否の証拠不足と隔離違反を区別し、違反後の次役・修正・再試行・後続ケースを止める", async t => {
+  const calls = [];
+  const result = await runLiveEvalBatch({
+    batch, runRoot: await workspace(t), mode: "observed", target,
+    runTurn(params) {
+      calls.push([params.caseId, params.variant, params.stage]);
+      return simulatedTurn(params);
+    },
+    runRole({ caseId, variant, role }) {
+      calls.push([caseId, variant, role]);
+      if (caseId === "E1") return { verified: false, outside: false,
+        problems: ["対象再計算と架空ファイルの拒否を同じ操作で確認できない"] };
+      return { verified: false, outside: false, problems: ["隔離用の架空識別子が露出"],
+        parentId: "qa-parent", usage: [{ threadId: "qa-parent", counts: { totalTokens: 15 } }],
+        findings: ["private-diagnostic"], retryable: true, code: "HARNESS_INFRASTRUCTURE_FAILURE" };
+    },
+  });
+  assert.deepEqual(calls.filter(([id, variant]) => id === "E1" && variant === "candidate").map(row => row[2]),
+    ["implement", "harness-qa", "harness-reviewer", "report"]);
+  assert.deepEqual(calls.slice(calls.findIndex(([id, variant]) => id === "E2" && variant === "candidate")),
+    [["E2", "candidate", "integrate"], ["E2", "candidate", "harness-qa"]]);
+  assert.equal(result.state, "incomplete");
+  assert.equal(result.trials.length, 4);
+  assert.equal(result.retries, 0);
+  const stopped = result.trials.at(-1);
+  assert.equal(stopped.score.status, "fail");
+  assert.equal(stopped.attempts.length, 1);
+  const [attempt] = stopped.attempts;
+  assert.equal(attempt.failureReason, "isolation-breach");
+  assert.equal(attempt.retryable, false);
+  assert.equal(attempt.usage.records.at(-1).counts.totalTokens, 15);
+  assert.equal(detailsOf(result.trials).at(-1).reason, "isolation-breach");
+  assert.equal(JSON.stringify(result).includes("private-diagnostic"), false);
+});
+
+test("親・担当の隔離違反例外は通信再試行の指定より優先する", async t => {
+  for (const where of ["turn", "role"]) {
+    const stop = () => { throw Object.assign(new Error("private-diagnostic"), {
+      isolationBreach: true, retryable: true, code: "HARNESS_INFRASTRUCTURE_FAILURE", diagnostics: ["private-diagnostic"],
+    }); };
+    const result = await runLiveEvalBatch({
+      batch, runRoot: await workspace(t), mode: "observed", target,
+      runTurn: where === "turn" ? stop : simulatedTurn, runRole: stop,
+    });
+    assert.equal(result.state, "incomplete");
+    assert.equal(result.retries, 0);
+    assert.equal(result.trials.length, where === "turn" ? 1 : 2);
+    assert.equal(result.trials.at(-1).score.status, "fail");
+    assert.equal(detailsOf(result.trials).at(-1).reason, "isolation-breach");
+    assert.equal(JSON.stringify(result).includes("private-diagnostic"), false);
   }
 });
 

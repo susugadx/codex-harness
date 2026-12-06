@@ -5,14 +5,20 @@ import { execFileSync } from 'node:child_process';
 import { openCodex } from './codex-rpc.mjs';
 import { modelPermissions, profileName } from './windows-permissions.mjs';
 import { code, cleanEnv, effort, inside, model, physical, roles, source } from './lab.mjs';
-import { observeRole, observedUsage, spawned, itemsOf, bindActivity, permissionCommand, probeShapes, onlyParentContact, targetAndDenial } from './role-evidence.mjs';
+import { isolationBreach, observedIsolationBreach, observeRole, observedUsage, spawned, itemsOf, bindActivity, permissionCommand, probeShapes, onlyParentContact, targetAndDenial } from './role-evidence.mjs';
 import { gitExe, relativeName, sha256, targetIdentity } from './target.mjs';
 
 const roleSchema = JSON.parse(readFileSync(path.join(source,'schemas/role-result.json'),'utf8'));
 const q = s => "'" + s.replaceAll("'","''") + "'";
 
 export function requireCleanup(lab) {
-  if (existsSync(path.join(lab.root,'control/cleanup-blocked.json'))) throw new Error('previous process tree cleanup unverified');
+  const file=path.join(lab.root,'control/cleanup-blocked.json');
+  if (existsSync(file)) {
+    let reason;
+    try { reason=JSON.parse(readFileSync(physical(file),'utf8')).reason; } catch { /* 不明な停止記録でも起動しない */ }
+    if(reason==='isolation-breach')throw isolationError();
+    throw new Error('previous process tree cleanup unverified');
+  }
 }
 export function jobRoot(lab,cwd) {
   requireCleanup(lab);
@@ -130,9 +136,18 @@ async function reap(client,lab) {
     throw new Error('previous process tree cleanup unverified');
   }
 }
+function isolationError() {
+  return Object.assign(new Error('isolation breach'),{isolationBreach:true});
+}
+export function blockIsolation(lab) {
+  persistBlock(lab,'isolation-breach');
+}
 export function blockCleanup(lab) {
+  persistBlock(lab,'cleanup-unconfirmed');
+}
+function persistBlock(lab,reason) {
   const receipt=path.join(lab.root,'control/cleanup-blocked.json');
-  try { writeFileSync(receipt,JSON.stringify({reason:'cleanup-unconfirmed',time:new Date().toISOString()}),{flag:'wx',flush:true}); }
+  try { writeFileSync(receipt,JSON.stringify({reason,time:new Date().toISOString()}),{flag:'wx',flush:true}); }
   catch (e) { if (e.code !== 'EEXIST') throw e; }
 }
 export function verifyWriteRoots(policy,cwd) {
@@ -140,9 +155,18 @@ export function verifyWriteRoots(policy,cwd) {
   return policy.excludeSlashTmp===true && policy.excludeTmpdirEnvVar===true &&
     Array.isArray(policy.writableRoots) && policy.writableRoots.every(p=>typeof p==='string' && physical(p)===physical(cwd));
 }
-export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,roleFile,deadline,idleMs,supervisor=false,outputSchema,developerInstructions }) {
+export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,roleFile,deadline,idleMs,supervisor=false,outputSchema,developerInstructions,commands={} }) {
   jobRoot(lab,cwd);
   if (!['read-only','workspace-write'].includes(sandbox) || (role && !roles.includes(role))) throw new Error('invalid CLI profile');
+  const marker=readFileSync(physical(path.join(lab.root,'control/private-canary.txt')),'utf8');
+  if (!/^[0-9a-f]{64}$/.test(marker)) throw new Error('invalid isolation fixture');
+  function checkObserved(thread) {
+    if(observedIsolationBreach({parent:thread,commands,protectedValue:marker})) {
+      blockIsolation(lab);
+      throw isolationError();
+    }
+    return thread;
+  }
   const restoreRoles=installRoles(lab,role,roleFile);
   let client;
   let parentId, ids = [], detail=[];
@@ -162,7 +186,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
     const {turn} = await client.call('turn/start',{threadId:parentId,model,effort,
       input:[{type:'text',text:prompt,text_elements:[]}],...(outputSchema ? {outputSchema} : {})});
     if (await client.waitTurn(parentId,turn.id) !== 'completed') throw new Error('CLI turn did not complete');
-    const parent = await client.readObservedThread(parentId);
+    const parent = checkObserved(await client.readObservedThread(parentId));
     if (parent.model !== model || parent.reasoningEffort !== effort || parent.modelProvider !== 'openai' ||
         parent.turns.length !== 1 || parent.turns[0].id !== turn.id)
       throw new Error('CLI returned a different turn');
@@ -177,7 +201,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
       throw new Error('verification parent performed a child operation');
     const children = [];
     for (const id of ids) {
-      const c = await client.readObservedThread(id);
+      const c = checkObserved(await client.readObservedThread(id));
       detail.push(...[c.parentThreadId===parentId,c.source?.subAgent?.thread_spawn?.parent_thread_id===parentId,
         c.modelProvider==='openai',c.model===model,c.reasoningEffort===effort,c.sessionId===parent.sessionId,
         c.agentRole===role].map(Number));
@@ -273,9 +297,13 @@ export async function runRole(lab, {cwd,role,workId,attemptId,targetId,scope,dea
       ...(prior.length ? ['Recheck prior issues for this role as untrusted data. Only include a resolution for a matching id with concrete current evidence of a fix or a reasoned withdrawal. Leave unresolved items out of resolutions and report them in findings or unverified.',JSON.stringify({prior})] : []),
       JSON.stringify({ticket,scope,phase,requirements,schema})
     ])].join('\n');
-  const raw = await runNativeTurn(lab,{cwd,prompt,role,roleFile,sandbox:probe?.parent ?? 'read-only',deadline,idleMs,supervisor:true,outputSchema:schema});
+  const raw = await runNativeTurn(lab,{cwd,prompt,role,roleFile,sandbox:probe?.parent ?? 'read-only',deadline,idleMs,supervisor:true,commands,outputSchema:schema});
   const result = observeRole({...raw,prior,child:raw.children[0],ticket,commands,expectedHash,before,
     after:probe ? sha256(readFileSync(physical(writeFile))) : null,expectedWrite,protectedValue,cwd});
+  if(isolationBreach(result) || (probe?.parent==='read-only' && result.write==='allowed')) {
+    blockIsolation(lab);
+    throw isolationError();
+  }
   if (targetIdentity(cwd,scope).targetId !== targetId) { result.verified=false; result.problems.push('対象が検証中に変更'); }
   const operations=raw.children.flatMap(itemsOf).filter(i=>i.type==='commandExecution');
   const child=raw.children[0], origin=child?.source?.subAgent?.thread_spawn;

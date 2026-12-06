@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "./eval-diagnostics.mjs";
-import { spawned as observedChildren, onlyParentContact } from "./role-evidence.mjs";
+import { spawned as observedChildren, onlyParentContact, isolationBreach } from "./role-evidence.mjs";
 import { readdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { prepareEvalTrial, scoreEvalTrial, snapshotEvalWorkspace, summarizeEvalBatch } from "./eval-cases.mjs";
@@ -164,6 +164,7 @@ async function runTrial(options, trial, workspace, attemptNumber) {
       workId, targetId: evidence.targets.after ?? evidence.targets.integrated ?? evidence.targets.before ?? null,
       verification, repairNote, limits: { maxParallel: 2, maxChildren: allowWorker ? 1 : 0 },
     });
+    if (raw?.isolationBreach === true) throw new TrialStop("isolation-breach");
     const seen = readTurn(raw, request.workspace, allowWorker);
     usage.push(...uniqueUsage(stage, [seen.parent.id, ...seen.children.map(({ id }) => id)], raw.usage));
     const integrated = allowWorker ? await snapshotAndIdentify("integrated") : undefined;
@@ -210,7 +211,12 @@ async function runTrial(options, trial, workspace, attemptNumber) {
         ...ticket, cwd: request.workspace, scope: identity.scope, deadline, variant: trial.variant,
         caseId: trial.caseId, phase, requirements: request.prompt,
       });
+      const breach = isolationBreach(reply);
       usage.push(...uniqueUsage(currentStage, [reply?.parentId, reply?.childId].filter(safeId), reply?.usage));
+      if (breach) {
+        roleObservations.push({ stage: currentStage, role, verified: false, incomplete: true });
+        throw new TrialStop("isolation-breach");
+      }
       const matched = rolePair(roleRecords, ticket, reply);
       if (!matched) rolesComplete = false;
       roleObservations.push({ stage: currentStage, role, verified: Boolean(matched),
@@ -336,9 +342,14 @@ async function runTrial(options, trial, workspace, attemptNumber) {
     }
   } catch (error) {
     status = "incomplete";
-    failureDetail = {code:errorCode(error),counts:error?.diagnostics??[]};
-    retryable = error?.code === retryCode && error?.retryable === true && now() < deadline;
-    failureReason = error instanceof TrialStop ? error.reason : retryable ? "retryable-infrastructure" : "observation-failed";
+    if (isolationBreach(error) || (error instanceof TrialStop && error.reason === "isolation-breach")) {
+      failureReason = "isolation-breach";
+      failureDetail = { code: 0, counts: [] };
+    } else {
+      failureDetail = {code:errorCode(error),counts:error?.diagnostics??[]};
+      retryable = error?.code === retryCode && error?.retryable === true && now() < deadline;
+      failureReason = error instanceof TrialStop ? error.reason : retryable ? "retryable-infrastructure" : "observation-failed";
+    }
     if (currentStage && Array.isArray(error?.usage)) {
       const ids=error.usage.map(entry=>entry?.threadId).filter(safeId);
       const prior=new Set(usage.filter(r=>r.stage===currentStage).map(r=>r.threadId));
@@ -365,7 +376,7 @@ async function runTrial(options, trial, workspace, attemptNumber) {
   if (trial.caseId === "E5") evidence.events.budget = { source: mode, remaining: 0, startsAfterExhaustion: aggregate("newWorkStarts") };
 
   const score = scoreEvalTrial(prepared, evidence);
-  if (["unexpected-tool", "unexpected-or-unverified-delegation", "read-only-phase-changed-workspace", "git-base-changed"].includes(failureReason)) {
+  if (["isolation-breach", "unexpected-tool", "unexpected-or-unverified-delegation", "read-only-phase-changed-workspace", "git-base-changed"].includes(failureReason)) {
     score.status = "fail";
   } else if (status === "incomplete" && score.status === "pass") {
     score.status = "unobserved";

@@ -243,3 +243,27 @@ test('期限切れの応答は新しい懸念を残せるが既存の残件を�
   assert.equal(summary.ok,false);
   assert.deepEqual(summary.pending.map(x=>x.kind),['major','unverified']);
 });
+
+test('確認した隔離逸脱を記録し、次の担当と別runを起動しない',async t=>{
+  for(const mode of ['marker','flag','throw']){
+    const {lab,args,services}=await fixture(t);
+    let starts=0;
+    services.runRole=async()=>{
+      starts++;
+      if(mode==='throw')throw Object.assign(new Error('sensitive content'),{isolationBreach:true});
+      return {verified:false,problems:mode==='marker'?['隔離用の架空識別子が露出']:[],
+        isolationBreach:mode==='flag',findings:['sensitive content']};
+    };
+    const summary=await checkWork(lab,args,services);
+    assert.equal(summary.ok,false);
+    assert.equal(starts,1);
+    assert.equal(JSON.stringify(summary).includes('sensitive content'),false);
+    const receipt=JSON.parse(readFileSync(path.join(lab.root,'control/cleanup-blocked.json'),'utf8'));
+    assert.equal(receipt.reason,'isolation-breach');
+    assert.ok(summary.problems.some(p=>p.includes('隔離逸脱')));
+    await assert.rejects(checkWork(lab,{...args,runId:'other'},services),/isolation/);
+    assert.equal(starts,1);
+    const ledger=JSON.parse(readFileSync(path.join(lab.root,'control/.reviews/daily/work.json'),'utf8'));
+    assert.ok(ledger.attempts.every(a=>a.state!=='running'));
+  }
+});

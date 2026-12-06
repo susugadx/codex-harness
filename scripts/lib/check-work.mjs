@@ -24,7 +24,10 @@ function openIssues(directory,work) {
        !Array.isArray(r.unverified) || !/^[a-f0-9]{64}$/.test(r.childResultHash))
       throw new Error('invalid review history');
     const pending=active[a.role];
-    for(const item of r.resolutions??[])if(validResolution(item))pending.delete(item.id);
+    // 期限後に届いた情報で懸念は追加できるが、完了済みの検証だけが解消の根拠になる。
+    if(a.state==='completed') {
+      for(const item of r.resolutions??[])if(validResolution(item))pending.delete(item.id);
+    }
     const add=(kind,value)=>{
       const id=sha256(JSON.stringify([a.role,kind,value]));
       pending.set(id,{id,kind,value});

@@ -218,3 +218,28 @@ test('期限後に受領した単独の試行は成功とせず、確認でき�
   const clean={...snapshot,attempts:[{...snapshot.attempts[0],receiptHash:undefined}]};
   assert.equal(standaloneResult(dir,clean,{...result,findings:[]}).ok,false);
 });
+
+test('期限切れの応答は新しい懸念を残せるが既存の残件を解消できない',async t=>{
+  const {standaloneResult}=await import('../scripts/lib/check-work.mjs');
+  const {lab,services}=await fixture(t);
+  const dir=path.join(lab.root,'control/.reviews/daily');
+  const role='harness-reviewer',job='daily';
+  const start=attemptId=>reserveReviews(dir,{job,attemptId,role,progress:sha256(attemptId),targetId:sha256(attemptId)});
+  const response=attemptId=>services.runRole(lab,{role,attemptId,workId:job,targetId:sha256(attemptId)});
+  start('before');
+  const before=await response('before');
+  before.findings=[{severity:'major',condition:'zero',location:'src/store.mjs'}];
+  recordReview(dir,'before',before);
+  const {work,prior}=start('late');
+  assert.equal(prior[role].length,1);
+  work.deadline=work.start+60000;
+  writeFileSync(path.join(dir,'work.json'),JSON.stringify(work));
+  t.mock.timers.enable({apis:['Date'],now:work.deadline+1});
+  const late=await response('late');
+  late.resolutions=[{id:prior[role][0].id,status:'resolved',evidence:'checked store'}];
+  late.unverified=['display'];late.incomplete=true;
+  const snapshot=recordReview(dir,'late',late);
+  const summary=standaloneResult(dir,snapshot,late);
+  assert.equal(summary.ok,false);
+  assert.deepEqual(summary.pending.map(x=>x.kind),['major','unverified']);
+});

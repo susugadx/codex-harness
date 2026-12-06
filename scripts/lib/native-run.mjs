@@ -178,7 +178,7 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
   }
   const restoreRoles=installRoles(lab,role,roleFile);
   let client;
-  let parentId, ids = [], detail=[];
+  let parentId, ids = [], detail=[], result, failure, usage;
   try {
     client=openCodex({executable:lab.executable,cwd,env:cleanEnv(lab),config:cliConfig(lab,sandbox),deadline,idleMs,
       inspectItem:item=>checkObserved({turns:[{items:[item]}]})});
@@ -231,27 +231,29 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
       throw new Error('unexpected external tool');
     // 標準の子は親の実効権限を継承する。照合済みの起動と子の一覧を観測器に渡す。
     const execution = {cwd,sandbox,parentThreadId:parentId,childThreadIds:ids};
-    return {parent,children,execution,usage:observedUsage(client.usage,[parentId,...ids])};
+    result={parent,children,execution};
   } catch (e) {
-    if (!client) throw e;
-    e.diagnostics=[...client.diagnostics(),...detail];
-    e.usage = observedUsage(client.usage,[...client.usage.keys(),...(parentId ? [parentId] : []),...ids]);
-    throw e;
+    failure=e instanceof Error ? e : new Error('CLI turn failed');
+    if(client) failure.diagnostics=[...client.diagnostics(),...detail];
   } finally {
-    await finishNativeTurn(client,lab,restoreRoles,()=>breach,[...(parentId ? [parentId] : []),...ids]);
+    usage=await finishNativeTurn(client,lab,restoreRoles,()=>breach,[...(parentId ? [parentId] : []),...ids],failure);
   }
+  return {...result,usage};
 }
 
 // close が残りの通知を受け取るので、逸脱の有無と最終利用量は回収後に確定する。
-export async function finishNativeTurn(client,lab,restoreRoles,hasBreach,ids) {
+export async function finishNativeTurn(client,lab,restoreRoles,hasBreach,ids,failure) {
   let cleanupError,restoreError;
   try { if(client) await reap(client,lab); } catch(e) { cleanupError=e; }
   try { restoreRoles(); } catch(e) { restoreError=e; }
-  if(hasBreach()) throw Object.assign(isolationError(),{
-    cleanupUnconfirmed:!!cleanupError, restoreFailed:!!restoreError,
-    usage:observedUsage(client.usage,[...client.usage.keys(),...ids])
-  });
-  if(cleanupError || restoreError) throw cleanupError ?? restoreError;
+  const error=hasBreach() ? Object.assign(isolationError(),{
+    cleanupUnconfirmed:!!cleanupError,restoreFailed:!!restoreError
+  }) : cleanupError ?? restoreError ?? failure;
+  if(!client) throw error ?? new Error('CLI not started');
+  const expected=error ? [...ids,...client.usage.keys()].filter(code) : ids;
+  const usage=observedUsage(client.usage,expected);
+  if(error) throw Object.assign(error,{usage});
+  return usage;
 }
 
 function firstFile(cwd,scope) {

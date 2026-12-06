@@ -161,3 +161,26 @@ test('終了中の隔離逸脱と回収失敗を両方伝え、封鎖と利用�
   assert.equal(JSON.parse(readFileSync(path.join(root,'control/cleanup-unconfirmed.json'))).reason,'cleanup-unconfirmed');
   await assert.rejects(preflight(lab),{isolationBreach:true});
 });
+
+test('正常終了・期限切れ・回収失敗で最後に受信した累積利用量を一度だけ返す',async t=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'harness-rpc-lab-'));
+  t.after(()=>removeFixture(root));
+  mkdirSync(path.join(root,'control'));
+  const lab={root};
+  for (const mode of ['success','deadline','cleanup']) {
+    const client={usage:new Map([['p',{totalTokens:1}]]),async close(){
+      this.usage.set('p',{totalTokens:8});
+      if(mode==='cleanup')throw new Error('close failed');
+    }};
+    const problem=mode==='deadline'?new Error('CLI deadline reached'):undefined;
+    const expected=[{threadId:'p',counts:{totalTokens:8}},{threadId:'c',counts:null}];
+    const result=finishNativeTurn(client,lab,()=>{},()=>false,['p','c'],problem);
+    if(mode==='success')assert.deepEqual(await result,expected);
+    else await assert.rejects(result,error=>{
+      if(problem)assert.equal(error,problem);
+      else assert.match(error.message,/cleanup unverified/);
+      assert.deepEqual(error.usage,expected);
+      return true;
+    });
+  }
+});

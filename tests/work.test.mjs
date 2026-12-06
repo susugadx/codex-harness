@@ -23,7 +23,7 @@ test('並列1/2、共有パスの競合・権限・再試行と期限',()=>{
   }
   const w=newWork('j',{fixes:1,reviews:1,infraRetries:1},0);
   for (const [id,role,kind] of [['base','harness-reviewer','initial'],['fix','parent','fix'],['retry','parent','infra-retry']]){
-    reserve(w,{id,role,kind,progress:sha256(id)},1);settle(w,id,'failed',2);
+    reserve(w,{id,role,kind,targetId:sha256(role),progress:sha256(id)},1);settle(w,id,'failed',2);
   }
   for(const [role,kind] of [['parent','fix'],['worker','infra-retry'],['harness-reviewer','fix']])
     assert.throws(()=>reserve(w,{id:'extra',role,kind,progress:sha256('new')},3),/limit reached/);
@@ -35,7 +35,7 @@ test('通常仕事は進捗に基づき継続し、再起動や試行名の変�
     for (let i=0;i<7;i++) {
       const id=role+i, started=(w.attempts.length+1)*3600000;
       const kind=i===0?'initial':i%2?'fix':'infra-retry';
-      reserve(w,{id,role,kind,progress:sha256('diff'+i)},started);
+      reserve(w,{id,role,kind,targetId:sha256(role+Math.ceil(i/2)),progress:sha256('diff'+i)},started);
       settle(w,id,i===6?'completed':'failed',started+100);
       w=JSON.parse(JSON.stringify(w));
       assert.equal(w.attempts.at(-1).state,i===6?'completed':'failed');
@@ -100,4 +100,15 @@ test('通常の再レビューをインフラ再試行として数えない',()=
   reserve(w,{...base,id:'review'});settle(w,'review','completed');
   assert.throws(()=>reserve(w,retry),/unsuccessful|limit reached/);
   assert.throws(()=>reserve(w,{...retry,kind:'fix'}),/limit reached/);
+});
+
+test('対象を更新した後に旧対象の通信失敗を流用できない',()=>{
+  const w=newWork('job');
+  const base={role:'harness-reviewer',targetId:sha256('A')};
+  reserve(w,{...base,id:'first'});settle(w,'first','failed');
+  const retry={...base,id:'again',kind:'infra-retry',progress:sha256('recovered')};
+  for(const targetId of [sha256('B'),undefined])
+    assert.throws(()=>reserve(w,{...retry,targetId}),/same target/);
+  reserve(w,retry);
+  assert.equal(w.attempts.at(-1).targetId,base.targetId);
 });

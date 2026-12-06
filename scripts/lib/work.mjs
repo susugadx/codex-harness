@@ -37,7 +37,7 @@ export function reviewProgress(lab, targetId) {
 }
 const collides = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
-export function reserve(work, { id, role, kind = 'initial', writes = [], checkout = 'shared', progress }, now = Date.now()) {
+export function reserve(work, { id, role, kind = 'initial', writes = [], checkout = 'shared', progress, targetId }, now = Date.now()) {
   if (now >= operationDeadline(work,now)) throw new Error('deadline reached');
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(id) || work.attempts.some(a => a.id === id)) throw new Error('attempt already used or invalid');
   if (!['parent','worker','explorer','harness-qa','harness-reviewer'].includes(role) ||
@@ -59,7 +59,8 @@ export function reserve(work, { id, role, kind = 'initial', writes = [], checkou
   if (kind === 'infra-retry' && limitReached('infraRetries',a=>a.kind === kind)) throw new Error('retry limit reached');
   if (kind === 'infra-retry') {
     const previous = work.attempts.findLast(a => a.role === role);
-    if (!previous || !['failed','stopped'].includes(previous.state))
+    if (!previous || !['failed','stopped'].includes(previous.state) ||
+        typeof targetId !== 'string' || !/^[a-f0-9]{64}$/.test(targetId) || previous.targetId !== targetId)
       throw new Error('infra retry requires an unsuccessful attempt on the same target');
   }
   if (kind === 'fix' && role === 'harness-qa' &&
@@ -67,7 +68,7 @@ export function reserve(work, { id, role, kind = 'initial', writes = [], checkou
   if ((kind !== 'initial' || progress !== undefined) &&
       (typeof progress !== 'string' || !/^[a-f0-9]{64}$/.test(progress) ||
        work.attempts.some(a=>a.role===role && a.progress===progress))) throw new Error('new progress evidence required');
-  work.attempts.push({ id, role, kind, writes: owners, checkout, started: now, state: 'running', progress });
+  work.attempts.push({ id, role, kind, writes: owners, checkout, started: now, state: 'running', progress, targetId });
 }
 export function settle(work, id, state, now = Date.now()) {
   const a = work.attempts.find(a => a.id === id);

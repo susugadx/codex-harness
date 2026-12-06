@@ -8,7 +8,7 @@ import { newWork,reserve,settle,finish,retrospective,updateLedger,operationDeadl
 import { measureChecks } from './batch-adapters.mjs';
 
 // 単独起動と Check は同じ台帳・保存先を共有する。予約と同じロック内で照合する。
-export function reserveReviews(directory,{job,attemptId,caseId,role,progress}) {
+export function reserveReviews(directory,{job,attemptId,caseId,role,progress,targetId}) {
   const names=role?[role]:roles;
   const ids=names.map(name=>role?attemptId:attemptId+'-'+name);
   if (!code(attemptId)||!ids.every(code)||(role&&(!roles.includes(role)||/-report$/i.test(attemptId))))
@@ -23,7 +23,7 @@ export function reserveReviews(directory,{job,attemptId,caseId,role,progress}) {
       w.caseId=caseId;
     }
     for (const [i,name] of names.entries())
-      reserve(w,{id:ids[i],role:name,progress,kind:w.attempts.some(a=>a.role===name)?'fix':'initial'});
+      reserve(w,{id:ids[i],role:name,progress,targetId,kind:w.attempts.some(a=>a.role===name)?'fix':'initial'});
     return w;
   });
   return {work,ids};
@@ -55,7 +55,7 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
   const tests=[],outstanding=[],evidence=[];
   const requests=JSON.parse(readFileSync(path.join(source,'evals/cases/requests.json'),'utf8'));
   const requirements=requests[caseId][0].prompt;
-  const {work,ids}=reserveReviews(directory,{job,attemptId,caseId,progress:reviewProgress(lab,targetId)});
+  const {work,ids}=reserveReviews(directory,{job,attemptId,caseId,targetId,progress:reviewProgress(lab,targetId)});
   try {
     const result=await services.measureChecks(lab,{prepared:{workspace:cwd,trial:{trialId:job,caseId,variant:'candidate'}},phase:'after',deadline:operationDeadline(work)});
     const expected=JSON.parse(readFileSync(path.join(source,'evals/cases/rubrics.json'),'utf8'))[caseId].phases.after;

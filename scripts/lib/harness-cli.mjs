@@ -102,7 +102,7 @@ async function main() {
   const dir=control(runId,'work',job);
   const targetId=targetIdentity(cwd,scope).targetId;
   const {reserveReviews,recordReview}=await import('./check-work.mjs');
-  const {work}=reserveReviews(dir,{job,attemptId,role,progress:reviewProgress(lab,targetId)});
+  const {work}=reserveReviews(dir,{job,attemptId,role,targetId,progress:reviewProgress(lab,targetId)});
   let result;
   try {
     result=await runRole(lab,{cwd,workId:job,attemptId,role,scope,targetId,...roleWatchdog(work)});

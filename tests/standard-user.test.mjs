@@ -166,6 +166,8 @@ test('別ユーザー起動では親が観測した Windows セッション・�
   const report={...result(),launch:'9'.repeat(32),session:1};
   const proof={...request,launch:report.launch,session:1,explorerPid:44,runasPid:55};
   assert.equal(summarize(request,report,proof).ok,true);
+  assert.equal(summarize(request,report,proof).launchVerified,true);
+  assert.equal(summarize(request,result()).launchVerified,false);
   assert.throws(()=>summarize(request,report),/unverified/);
   for (const field of ['session','launch','runner','id','digest','runasPid','explorerPid']) {
     assert.throws(()=>summarize(request,report,{...proof,[field]:undefined}),/unverified/);
@@ -282,4 +284,24 @@ test('再開版を配置する前に旧環境の両ツールとの不一致を�
     assert.equal(verify().status,1);
     copyFileSync(path.join(source,'scripts/lib',file),path.join(lib,file));
   }
+});
+
+test('専用側が起動証跡を期限付きで待ち、公開前は受領枠を消費しない',t=>{
+  const dir=temporary(t);
+  const script=String.raw`
+    $ErrorActionPreference='Stop'
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./scripts/windows/Inspect-StandardUser.ps1),[ref]$null,[ref]$null)
+    $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Wait-LaunchProof'},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $file=Join-Path $env:HARNESS_TEST_PARENT 'proof.json'
+    $timeout=$false
+    try { Wait-LaunchProof $file 100 } catch { $timeout=$_.Exception.Message -match '受領枠' }
+    if (!$timeout) {throw 'proof was not required'}
+    $job=Start-ThreadJob -ArgumentList $file -ScriptBlock {param($f) Start-Sleep -Milliseconds 250; [IO.File]::WriteAllText($f,'{"launch":"observed"}')}
+    try { if ((Wait-LaunchProof $file 5000).launch -cne 'observed') {throw 'missed proof'} }
+    finally { $job | Remove-Job -Force }
+  `;
+  const r=spawnSync('pwsh',['-NoProfile','-NonInteractive','-Command',script],{cwd:source,windowsHide:true,
+    timeout:15000,encoding:'utf8',env:{...process.env,HARNESS_TEST_PARENT:dir}});
+  assert.equal(r.status,0,r.stderr);
 });

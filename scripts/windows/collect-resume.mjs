@@ -3,6 +3,7 @@ import path from 'node:path';
 import {readFileSync,lstatSync} from 'node:fs';
 import {matrix,physical,treeHash} from '../lib/lab.mjs';
 import {sha256} from '../lib/target.mjs';
+import {profileName} from '../lib/windows-permissions.mjs';
 import {readSlot} from './collect-standard.mjs';
 import {payloadPaths} from './standard-payload.mjs';
 import {safeDetails} from '../lib/eval-diagnostics.mjs';
@@ -11,11 +12,14 @@ const phases=['prepare','Preflight','Isolation','Probe','Matrix','Eval'];
 const reasons='metadata events turn origin identity parent delegation policy cleanup timeout start role tool disclosure read write outside target answer changed transport login skills hooks mcp settings deadline other config format'.split(' ');
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
 function check(ok){if(!ok)throw Error('invalid receipt');}
-function profile(row) {
+function profile(row,i) {
+  const expected=[':read-only',':workspace'][i];
+  const permission=profileName(i===0?'read-only':'workspace-write');
+  check(expected && row.profile===expected && row.permissionProfile===permission);
   const keys=['read','write','standard','loopback','control','client','grading','otherJob','receipt'];
   const server=['authenticated','services','policy','probe','target','closed'];
   const absent=[...keys.filter(k=>row.checks?.[k]!==true),...server.filter(k=>row.server?.[k]!==true)];
-  return {ok:row.ok===true&&!absent.length,absent};
+  return {profile:expected,permissionProfile:permission,ok:row.ok===true&&!absent.length,absent};
 }
 function probe(row,i) {
   const b=matrix[i];
@@ -90,6 +94,14 @@ export function parseResume(body,nonce) {
     if (r.inventory!==undefined){check(Array.isArray(r.inventory)&&r.inventory.length===4&&r.inventory.every(integer));result.inventory=r.inventory;}
     if (r.state==='started') continue;
     if (r.phase==='Isolation' && (done||r.profiles)) {
+      check(Array.isArray(r.profiles)&&r.profiles.length<=2);
+      // 旧版の匿名行は停止履歴としてのみ読み、権限の確認済み証拠には使わない。
+      if (r.profiles.length===2 && r.profiles.every(p=>p.profile===undefined&&p.permissionProfile===undefined) &&
+          JSON.parse(lines.at(-1)).state==='stopped') {
+        result.profiles=r.profiles.map(()=>({ok:false,absent:['profile','permissionProfile']}));
+        result.legacyIsolation=true;
+        continue;
+      }
       result.profiles=r.profiles.map(profile);
       check(!done||result.profiles.length===2&&result.profiles.every(p=>p.ok));
     }

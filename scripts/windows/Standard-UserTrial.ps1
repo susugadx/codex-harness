@@ -204,4 +204,8 @@ New-Data "$base\request.json" ($request | ConvertTo-Json -Depth 4)
 $cmd="@echo off`r`n`"$pwsh`" -NoLogo -NoProfile -NonInteractive -File `"$base\source\scripts\windows\Inspect-StandardUser.ps1`"`r`npause`r`n"
 New-Data "$base\check.cmd" $cmd
 Grant-TrialAccess $folder $runner.SID
-[pscustomobject]@{account=$runner.Name; requestId=$id; files=$plan.files; release=$plan.release; command="$base\check.cmd"}
+# 正式試験へ進む MXC では、親が起動証跡を残す経路を案内する。
+$next=if ($MxcRevision) {
+    "pwsh -NoProfile -File .\scripts\windows\Standard-UserTrial.ps1 -Mode Launch -MxcRevision -ExpectedCliSha256 $ExpectedCliSha256"
+} else { "$base\check.cmd" }
+[pscustomobject]@{account=$runner.Name; requestId=$id; files=$plan.files; release=$plan.release; command=$next}

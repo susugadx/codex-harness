@@ -64,13 +64,16 @@ export function parseFormal(nonce,body) {
   return result;
 }
 // 補足診断は停止理由を識別するためだけに使う。正式な合否や欠測値は変更しない。
+export function diagnosticEligible(formal) {
+  return formal.phase==='Probe' && formal.state==='stopped' && formal.B.length===1 &&
+    formal.B[0].id==='B3' && !formal.B[0].passed && formal.B[0].problems.length===1 &&
+    formal.B[0].problems[0]==='unclassified';
+}
 export function probeDiagnostic(nonce,formal,info) {
   const reasons=['history-32600','history','start','turn-start','turn-failed','turn-reference','parent-action',
     'delegation','provenance','transport','output-limit','frame','filtered','target-changed','other'];
   const {reason,elapsedMs,threads,counted,cleanupBlocked,laterStarted,evalStarted,digest}=info;
-  requireTrue(formal.phase==='Probe' && formal.state==='stopped' && formal.B.length===1 &&
-    formal.B[0].id==='B3' && !formal.B[0].passed && formal.B[0].problems.length===1 &&
-    formal.B[0].problems[0]==='unclassified' && info.nonce===nonce && info.status==='observed' &&
+  requireTrue(diagnosticEligible(formal) && info.nonce===nonce && info.status==='observed' &&
     reasons.includes(reason) && Number.isSafeInteger(elapsedMs) && elapsedMs>=0 && elapsedMs<=1800000 &&
     Number.isSafeInteger(threads) && threads>=0 && threads<=2 && Number.isSafeInteger(counted) &&
     counted>=0 && counted<=threads && [cleanupBlocked,laterStarted,evalStarted].every(v=>typeof v==='boolean') &&
@@ -105,6 +108,7 @@ function collect() {
         result.diagnostic=probeDiagnostic(ticket.nonce,result,readSlot(slot));
       }
     }
+    result.diagnosticEligible=diagnosticEligible(result) && !result.diagnostic;
     return result;
   } finally {closeSync(fd);}
 }

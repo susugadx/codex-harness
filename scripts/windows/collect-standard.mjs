@@ -61,7 +61,7 @@ export function summarize(request,report,proof) {
     digest(report.cliSha256) && report.cliSha256 === request.hashes.cli.toLowerCase();
   const ok=report.step === 'complete' && report.ok && identity && read && Array.isArray(report.probes) &&
     report.probes.length === 2 && failed.length === 0 && unobserved.length === 0;
-  return {ok,step:report.step,identity,read,packageIdentityError:report.identityError === true,failed,unobserved,diagnostics};
+  return {ok,launchVerified:report.launch!==undefined,step:report.step,identity,read,packageIdentityError:report.identityError === true,failed,unobserved,diagnostics};
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {

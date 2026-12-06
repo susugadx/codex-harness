@@ -27,12 +27,15 @@ function Check-Owner($p) {
 Check-Owner $PSScriptRoot
 Check-Owner $PSCommandPath
 Write-Host '専用画面で開始しました。この窓は開いたまま、Win＋L で普段のユーザーに戻ってください。'
+function Test-ResumeStop([string]$Root,[datetime]$Deadline) {
+    return (Get-Date) -ge $Deadline -or (Test-Path -LiteralPath (Join-Path $Root 'finish.flag'))
+}
 $until=(Get-Date).AddMinutes(30)
 $previous='initial'
 for ($n=1; (Get-Date) -lt $until; $n++) {
     $folder="$PSScriptRoot\r$n"
     while (!(Test-Path -LiteralPath "$folder\ready")) {
-        if ((Get-Date) -ge $until -or (Test-Path -LiteralPath "$PSScriptRoot\finish.flag")) {return}
+        if (Test-ResumeStop $PSScriptRoot $until) {return}
         Start-Sleep -Seconds 3
     }
     foreach ($p in $folder,"$folder\ready","$folder\grant.json","$folder\source","$folder\receipt.json") { Check-Owner $p }
@@ -49,6 +52,7 @@ for ($n=1; (Get-Date) -lt $until; $n++) {
     }
     Set-Location -LiteralPath "$folder\source"
     $previous=$grant.release
+    if (Test-ResumeStop $PSScriptRoot $until) {return}
     & $q.node .\scripts\lib\resume-trial.mjs $me.User.Value $q.cli $lab 2>$null
     if ($LASTEXITCODE -eq 0) { Write-Host '試験終了';return }
     if ($LASTEXITCODE -ne 2 -or (Test-Path "$lab\control\cleanup-blocked.json")) { throw '安全のため終了しました。' }

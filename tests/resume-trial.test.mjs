@@ -66,10 +66,19 @@ test('補足試行の受領は段階、依頼、隔離、B3 の同一性を照�
   const rows=['B3','B1','B2','B4'].map((id,i)=>({id,verified:true,read:true,outside:true,threads:2,ms:123,problems:[],hash:'a'.repeat(64),write:i===0||i===3?'denied':'allowed'}));
   const events=['prepare','Preflight','Isolation','Probe','Matrix'].flatMap(phase=>['started','done'].map(state=>({nonce,phase,state})));
   for(const row of rows) Object.assign(row,{incomplete:false,missing:0});
-  events[5].profiles=[profile,profile];events[7].rows=structuredClone(rows.slice(0,1));events[9].rows=rows;
+  events[5].profiles=[{...profile,profile:':read-only',permissionProfile:'harness-read'},
+    {...profile,profile:':workspace',permissionProfile:'harness-write'}];events[7].rows=structuredClone(rows.slice(0,1));events[9].rows=rows;
   const read=ev=>parseResume(ev.map(x=>JSON.stringify(x)+'\n').join(''),nonce);
   assert.equal(read(events).B.length,4);
-  for(const change of [e=>e[1].nonce='x',e=>e[5].profiles[0].checks.loopback=false,e=>e[9].rows[0].hash='b'.repeat(64),
+  const legacy=structuredClone(events);
+  legacy[5].profiles=[profile,profile];
+  assert.throws(()=>read(legacy));
+  legacy.at(-1).state='stopped';
+  assert.equal(read(legacy).legacyIsolation,true);
+  assert.deepEqual(read(legacy).profiles.map(p=>p.ok),[false,false]);
+  for(const change of [e=>e[5].profiles.reverse(),e=>e[5].profiles.pop(),e=>e[5].profiles[1]=e[5].profiles[0],
+    e=>e[5].profiles[1].permissionProfile='harness-read',e=>delete e[5].profiles[0].profile,
+    e=>e[1].nonce='x',e=>e[5].profiles[0].checks.loopback=false,e=>e[9].rows[0].hash='b'.repeat(64),
     e=>e[7].rows[0].write='allowed',e=>e[7].rows[0].problems=['private'],e=>e.splice(2,2),
     e=>e[7].rows[0].incomplete=true,e=>e[7].rows[0].missing=1]) {
     const e=structuredClone(events);change(e);assert.throws(()=>read(e));

@@ -84,8 +84,9 @@ async function main() {
       if (phase==='Isolation') {
         const proof=await check(lab);
         saveNew(path.join(dir,'isolation.json'),proof);
-        if(!proof.ok) {emit('stopped',{profiles:proof.results.map(r=>({ok:r.ok,checks:r.checks,server:r.server}))});return 2;}
-        emit('done',{profiles:proof.results.map(r=>({ok:r.ok,checks:r.checks,server:r.server}))});
+        const profiles=proof.results.map(({profile,permissionProfile,ok,checks,server})=>({profile,permissionProfile,ok,checks,server}));
+        emit(proof.ok?'done':'stopped',{profiles});
+        if(!proof.ok) return 2;
         continue;
       }
       const child=spawnSync(process.execPath,[path.join(source,'scripts/lib/harness-cli.mjs'),phase,root,sid,cli,run,'initial'],

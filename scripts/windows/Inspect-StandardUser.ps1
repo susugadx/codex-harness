@@ -13,6 +13,19 @@ $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($me.User.Value -ne $config.runner -or $me.User.Value -eq $config.personal -or $me.Name -ne "$env:COMPUTERNAME\CodexHarnessLab") {
     throw '専用のローカル標準ユーザーで実行してください。'
 }
+# 親の CIM 照合が遅れた場合でも、証跡が読み取れるまで受領枠を消費しない。
+function Wait-LaunchProof([string]$Path,[int]$TimeoutMs=15000) {
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        try { return [IO.File]::ReadAllText($Path) | ConvertFrom-Json }
+        catch [IO.IOException] { Start-Sleep -Milliseconds 100 }
+    } while ($watch.ElapsedMilliseconds -lt $TimeoutMs)
+    throw '起動証跡の公開を確認できません。受領枠は未使用です。'
+}
+if ($LaunchId) {
+    $proofPath="$base\runas-$LaunchId.json"
+    $proof=Wait-LaunchProof $proofPath
+}
 $handle = [IO.File]::Open($receipt,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::Read)
 if ($handle.Length -ne 0) { $handle.Dispose(); throw '既存の結果があるため停止しました。' }
 $report = [ordered]@{id=$config.id; step='identity'; ok=$false; started=(Get-Date -Format o)}
@@ -51,9 +64,7 @@ try {
     if ($LaunchId) {
         # runas.exe は子を起動すると終了する。個人側で観測済みの Explorer と依頼を照合する。
         $launcher=Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)"
-        $proofPath="$base\runas-$LaunchId.json"
         Assert-WriteDenied $proofPath
-        $proof=Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
         if ($proof.id -cne $config.id -or $proof.launch -cne $LaunchId -or $proof.runner -ne $me.User.Value -or
             $proof.session -ne $proc.SessionId -or $proof.digest -cne $config.digest -or
             $launcher.ExecutablePath -ne "$env:windir\System32\cmd.exe" -or $launcher.SessionId -ne $proc.SessionId -or

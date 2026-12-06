@@ -71,3 +71,59 @@ function Assert-ResumeTools([string]$PriorSource, [string]$CurrentSource) {
         }
     }
 }
+
+# 正式受領で B3 の停止を照合した後だけ、専用側で一度書ける診断枠を作る。
+function Publish-ProbeDiagnostic([string]$Root,[string]$Shell,[Security.Principal.SecurityIdentifier]$Runner) {
+    $script=Join-Path $Root 'Read-ProbeStatus.ps1'
+    $slot=Join-Path $Root 'probe-info.json'
+    $entry=Join-Path $Root 'b.cmd'
+    $original=Join-Path $PSScriptRoot 'Read-ProbeStatus.ps1'
+    if (Test-Path -LiteralPath $entry) { throw '既存の診断入口を保持します。' }
+    if (!(Test-Path -LiteralPath $script)) { [IO.File]::Copy($original,$script,$false) }
+    if (!(Test-Path -LiteralPath $slot)) { [IO.File]::Open($slot,'CreateNew','Write','None').Dispose() }
+    foreach ($name in $slot,$script) {
+        $item=Get-Item -LiteralPath $name -Force
+        if ($item.PSIsContainer -or $item.LinkType -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            (Get-Acl -LiteralPath $name).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+            throw '診断先が不一致です。'
+        }
+    }
+    if ((Get-FileHash -LiteralPath $script).Hash -cne (Get-FileHash -LiteralPath $original).Hash -or
+        (Get-Item -LiteralPath $slot).Length -ne 0) { throw '既存の診断結果を保持します。' }
+    $f=Get-Item -LiteralPath $slot
+    $acl=[IO.FileSystemAclExtensions]::GetAccessControl($f,[Security.AccessControl.AccessControlSections]::Access)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Runner,'Write','Allow'))
+    [IO.FileSystemAclExtensions]::SetAccessControl($f,$acl)
+    $cmd="@echo off`r`ncd /d `"$Root`" || exit /b 2`r`n`"$Shell`" -NoLogo -NoProfile -NonInteractive -File `"$script`"`r`nif errorlevel 1 pause`r`n"
+    $stream=[IO.File]::Open($entry,'CreateNew','Write','None')
+    try { $bytes=[Text.Encoding]::ASCII.GetBytes($cmd);$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) }
+    finally { $stream.Dispose() }
+    [pscustomobject]@{command=$entry;receipt=$slot}
+}
+
+# 更新先の正式受領を排他取得したまま呼ぶ。既知の旧版だけを戻し、未確認のファイルは削除しない。
+function Undo-FormalRefresh([string]$Root,[string]$Stage,[hashtable]$Expected) {
+    foreach ($name in 'go.cmd','grant.json','Start-FormalTrial.ps1') {
+        $old=Join-Path $Stage "$name.before-login"
+        if (!(Test-Path -LiteralPath $old)) { continue }
+        $item=Get-Item -LiteralPath $old -Force
+        if ($item.LinkType -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            (Get-FileHash -LiteralPath $old).Hash -cne $Expected[$name]) { throw '旧版の照合が必要です。' }
+        $target=Join-Path $Root $name
+        [IO.File]::Replace($old,$target,(Join-Path $Stage "$name.interrupted"))
+    }
+}
+
+function Install-FormalRefresh([string]$Root,[string]$Stage,[hashtable]$Expected) {
+    try {
+        foreach ($name in 'Start-FormalTrial.ps1','grant.json','go.cmd') {
+            $target=Join-Path $Root $name
+            if ((Get-FileHash -LiteralPath $target).Hash -cne $Expected[$name]) { throw '配置の変更を検出しました。' }
+            [IO.File]::Replace((Join-Path $Stage $name),$target,(Join-Path $Stage "$name.before-login"))
+        }
+        [IO.File]::Move((Join-Path $Stage 'startup.txt'),(Join-Path $Root 'startup.txt'))
+    } catch {
+        Undo-FormalRefresh $Root $Stage $Expected
+        throw
+    }
+}

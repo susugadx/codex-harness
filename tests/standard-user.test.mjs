@@ -216,20 +216,55 @@ test('結果の出力は固定項目に絞り、任意の文字列とサイズ�
   assert.throws(()=>readSlot(file),/invalid slot/);
 });
 test('Windows 用入口は別の場所や個人セッションで試験を開始しない',{skip:process.platform!=='win32'},()=>{
-  const runner=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',path.join(source,'scripts/windows/Inspect-StandardUser.ps1')],
-    {timeout:15000,windowsHide:true});
-  assert.equal(runner.status,1);
-  // Windows のコンソールは UTF-8 と CP932 のいずれもあり得る。
-  assert.ok(['utf-8','shift_jis'].some(encoding=>new TextDecoder(encoding).decode(runner.stderr).includes('配置済みの検査入口')));
+  const runner=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',
+    '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & ./scripts/windows/Inspect-StandardUser.ps1'],
+    {cwd:source,timeout:15000,windowsHide:true,encoding:'utf8'});
+  assert.equal(runner.status,1,runner.stderr);
+  assert.ok(runner.stderr.includes('配置済みの検査入口'),runner.stderr);
 });
 
-test('Windows 標準ユーザーには原本の RX と受領ファイルだけの書き込みを許可する',{skip:process.platform!=='win32'},t=>{
+function runAclFixture(t,check) {
   const dir=temporary(t);
   const script=String.raw`
     $ErrorActionPreference='Stop'
-    . .\scripts\windows\Trial-Access.ps1
+    [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+    . ./scripts/windows/Trial-Access.ps1
+    $root=$env:HARNESS_TEST_PARENT
+    # 昇格した Windows ランナーでは Administrators が新規ファイルの既定所有者になる。
+    # このテスト用 pwsh の作成時既定値だけを本人に合わせる。既存ファイルや DACL は変更しない。
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($identity.Owner -ne $identity.User) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class FixtureOwner {
+    [DllImport("advapi32.dll", SetLastError=true)]
+    public static extern bool SetTokenInformation(SafeAccessTokenHandle token, int kind, ref IntPtr owner, int size);
+}
+"@
+        $user=$identity.User
+        $bytes=[byte[]]::new($user.BinaryLength)
+        $user.GetBinaryForm($bytes,0)
+        $pinned=[Runtime.InteropServices.GCHandle]::Alloc($bytes,[Runtime.InteropServices.GCHandleType]::Pinned)
+        $token=[Security.Principal.WindowsIdentity]::GetCurrent([Security.Principal.TokenAccessLevels]::AdjustDefault)
+        try {
+            $pointer=$pinned.AddrOfPinnedObject()
+            if (![FixtureOwner]::SetTokenInformation($token.AccessToken,4,[ref]$pointer,[IntPtr]::Size)) {
+                throw 'cannot set test process default owner'
+            }
+        } finally { $token.Dispose(); $pinned.Free() }
+        if ([Security.Principal.WindowsIdentity]::GetCurrent().Owner -ne $user) { throw 'wrong test process owner' }
+    }
+  `;
+  const result=spawnSync('pwsh.exe',['-NonInteractive','-NoProfile','-Command',script+check],{cwd:source,timeout:20000,
+    env:{...process.env,HARNESS_TEST_PARENT:dir},windowsHide:true,encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+}
+test('Windows 標準ユーザーには原本の RX と受領ファイルだけの書き込みを許可する',{skip:process.platform!=='win32'},t=>{
+  runAclFixture(t,String.raw`
     $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-21-100-200-300-400')
-    $folder=New-PrivateTrialDirectory (Join-Path $env:HARNESS_TEST_PARENT 'acl')
+    $folder=New-PrivateTrialDirectory (Join-Path $root 'acl')
     $source=Join-Path $folder.FullName 'source'
     $null=New-Item -Path $source -ItemType Directory
     $original=Join-Path $source 'original.txt'
@@ -248,10 +283,28 @@ test('Windows 標準ユーザーには原本の RX と受領ファイルだけ�
     $refused=$false
     try { $null=New-PrivateTrialDirectory $folder.FullName } catch { $refused=$true }
     if (!$refused) { throw 'existing directory accepted' }
-  `;
-  const result=spawnSync('pwsh.exe',['-NonInteractive','-NoProfile','-Command',script],{cwd:source,timeout:20000,
-    env:{...process.env,HARNESS_TEST_PARENT:dir},windowsHide:true,encoding:'utf8'});
-  assert.equal(result.status,0,result.stderr);
+  `);
+});
+
+test('停止理由の照合入口は原本を保護し、空の補足枠だけを一度公開する',{skip:process.platform!=='win32'},t=>{
+  runAclFixture(t,String.raw`
+    $folder=New-PrivateTrialDirectory (Join-Path $root 'stage')
+    $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-21-100-200-300-400')
+    [IO.File]::WriteAllText((Join-Path $folder.FullName 'receipt.json'),'')
+    Grant-TrialAccess $folder $sid
+    $out=Publish-ProbeDiagnostic $folder.FullName 'C:\Program Files\PowerShell\7\pwsh.exe' $sid
+    if ((Get-Item $out.receipt).Length -ne 0 -or !(Test-Path $out.command)) { throw 'diagnostic files missing' }
+    foreach ($name in 'Read-ProbeStatus.ps1','b.cmd','probe-info.json') {
+        $acl=Get-Acl -LiteralPath (Join-Path $folder.FullName $name)
+        $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $sid }
+        $write=@($rules | Where-Object { $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::WriteData })
+        if ([bool]$write.Count -ne ($name -eq 'probe-info.json')) {throw 'wrong write access'}
+    }
+    [IO.File]::WriteAllText($out.receipt,'existing')
+    $failed=$false
+    try { Publish-ProbeDiagnostic $folder.FullName 'pwsh.exe' $sid } catch { $failed=$true }
+    if (!$failed -or [IO.File]::ReadAllText($out.receipt) -ne 'existing') {throw 'overwrote evidence'}
+  `);
 });
 
 test('Windows の Users の読み取りと条件付き実行だけでは、別ユーザー用の実行先にしない',{skip:process.platform!=='win32'},()=>{

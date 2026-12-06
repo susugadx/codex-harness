@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,8 @@ import {
 const names = ["design-review", "repo-risk-audit", "bug-investigation", "strict-diff-review"];
 
 async function root(t) {
-  const path = await mkdtemp(join(tmpdir(), "相談 E4 "));
+  // Windows CI の TEMP は 8.3 形式の場合がある。試験の起動元も実際の lab と同じ実パスを使う。
+  const path = await mkdtemp(join(await realpath(tmpdir()), "相談 E4 "));
   t.after(() => rm(path, { recursive: true, force: true }));
   return path;
 }

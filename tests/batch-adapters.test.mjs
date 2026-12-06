@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -23,7 +23,7 @@ const checked = {
 };
 
 async function fixture(t) {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'harness-adapter-test-'));
+  const root = mkdtempSync(path.join(realpathSync.native(os.tmpdir()), 'harness-adapter-test-'));
   t.after(() => {
     assert.match(path.basename(root), /^harness-adapter-test-/);
     rmSync(root, { recursive: true, force: true });

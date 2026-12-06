@@ -94,13 +94,22 @@ test('Windowsで親先行終了の記録が残り、同じlabの次回起動を�
   writeFileSync(path.join(root, 'jobs', 'app-server'), [
     "require('node:fs').appendFileSync('visits.txt','1');",
     "const c=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{}, 1800)'],{stdio:'ignore',cwd:require('node:os').tmpdir()});",
-    "c.unref(); process.exit(0);",
+    "require('node:fs').writeFileSync('child.pid',String(c.pid));c.unref(); process.exit(0);",
   ].join('\n'));
   const lab = { root, executable: process.execPath };
   await assert.rejects(preflight(lab), /cleanup unverified/);
   assert.equal(JSON.parse(readFileSync(path.join(root, 'control/cleanup-blocked.json'))).reason, 'cleanup-unconfirmed');
   await assert.rejects(preflight(lab), /cleanup unverified/);
   assert.equal(readFileSync(visits, 'utf8'), '1');
+  // 実際の回収不能判定後、模擬子プロセスの自然終了を確認してから cwd を片付ける。
+  const child = Number(readFileSync(path.join(root,'jobs','child.pid'),'utf8'));
+  const until = Date.now()+10000;
+  while (true) {
+    try { process.kill(child,0); }
+    catch (error) { if (error.code==='ESRCH') break; throw error; }
+    assert.ok(Date.now()<until,'fixture child did not exit');
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
 });
 test('不正フレームと期限切れでプロセス停止・回収を行う（模擬CLI）',async t=>{
   for (const [method,ttl] of [['bad',5000],['never-answer',1300]]) {

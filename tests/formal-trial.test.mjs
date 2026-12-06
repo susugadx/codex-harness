@@ -71,10 +71,11 @@ test('停止した同じ B3 に限って定型の補足診断を受け付け、�
     assert.throws(()=>probeDiagnostic(nonce,formal,{...info,...bad}));
 });
 test('配置前の Windows 入口から認証や試験を始めない',{skip:process.platform!=='win32'},()=>{
-  const run=spawnSync('pwsh.exe',['-NoLogo','-NonInteractive','-NoProfile','-File',path.join(source,'scripts/windows/Start-FormalTrial.ps1')],
-    {windowsHide:true,timeout:10000});
-  assert.equal(run.status,1);
-  assert.ok(['utf-8','shift_jis'].some(enc=>new TextDecoder(enc).decode(run.stderr).includes('配置した専用')));
+  const run=spawnSync('pwsh.exe',['-NoLogo','-NonInteractive','-NoProfile','-Command',
+    '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & ./scripts/windows/Start-FormalTrial.ps1'],
+    {cwd:source,windowsHide:true,timeout:10000,encoding:'utf8'});
+  assert.equal(run.status,1,run.stderr);
+  assert.ok(run.stderr.includes('配置した専用'),run.stderr);
 });
 test('CLI が生成した実在する今回の作業先だけを元のバイトのまま退避する',{skip:process.platform!=='win32'},t=>{
   const tmp=realpathSync(os.tmpdir()), lab=mkdtempSync(path.join(tmp,'trial-trust-'));
@@ -150,27 +151,6 @@ test('正式試験の更新失敗時に起動一式を戻し、強制中断の�
     }
   `);
 });
-test('停止理由の照合入口は原本を保護し、空の補足枠だけを一度公開する',{skip:process.platform!=='win32'},t=>{
-  runFormalFixture(t,String.raw`
-    $folder=New-PrivateTrialDirectory (Join-Path $root 'stage')
-    $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-21-100-200-300-400')
-    [IO.File]::WriteAllText((Join-Path $folder.FullName 'receipt.json'),'')
-    Grant-TrialAccess $folder $sid
-    $out=Publish-ProbeDiagnostic $folder.FullName 'C:\Program Files\PowerShell\7\pwsh.exe' $sid
-    if ((Get-Item $out.receipt).Length -ne 0 -or !(Test-Path $out.command)) { throw 'diagnostic files missing' }
-    foreach ($name in 'Read-ProbeStatus.ps1','b.cmd','probe-info.json') {
-        $acl=Get-Acl -LiteralPath (Join-Path $folder.FullName $name)
-        $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $sid }
-        $write=@($rules | Where-Object { $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::WriteData })
-        if ([bool]$write.Count -ne ($name -eq 'probe-info.json')) {throw 'wrong write access'}
-    }
-    [IO.File]::WriteAllText($out.receipt,'existing')
-    $failed=$false
-    try { Publish-ProbeDiagnostic $folder.FullName 'pwsh.exe' $sid } catch { $failed=$true }
-    if (!$failed -or [IO.File]::ReadAllText($out.receipt) -ne 'existing') {throw 'overwrote evidence'}
-  `);
-});
-
 test('準備済みでも終了指示または期限を検知したら再開しない',t=>{
   runFormalFixture(t,String.raw`
     $script=(Resolve-Path ./scripts/windows/Resume-Desktop.ps1).Path

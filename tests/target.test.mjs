@@ -59,3 +59,35 @@ test('作業先の実行ファイルや親プロセスの Git 設定で参照先
     else process.env.GIT_DIR = saved;
   }
 });
+
+test('個人の除外と異なり、案件の .gitignore だけを新規ファイルに適用する',t=>{
+  const {root,id,put}=fixture(t);
+  mkdirSync(path.join(root,'.git/info'),{recursive:true});
+  writeFileSync(path.join(root,'.git/info/exclude'),'local.tmp\n');
+  put('.gitignore','ignored.tmp\n');
+  const first=id();
+  put('ignored.tmp','x');assert.equal(id(),first);
+  put('local.tmp','x');assert.notEqual(id(),first);
+});
+test('ファイルとディレクトリの相互置換でも旧パスの消失を識別する',t=>{
+  const {root,git,id,put}=fixture(t);
+  const commit=()=>{git('add','-A');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-q','-m','test');};
+  const file=path.join(root,'作業 A/a.txt');
+  commit();
+  const first=id();
+  rmSync(file);mkdirSync(file);put('a.txt/b','child');
+  git('add','-A');assert.notEqual(id(),first);
+  commit();const second=id();
+  rmSync(file,{recursive:true});put('a.txt','replaced');
+  git('add','-A');assert.notEqual(id(),second);
+});
+
+test('追加予定の空ファイルとステージ済みを区別し、先頭のBOM文字を落とさない',t=>{
+  const {root,git,put,id}=fixture(t);
+  put('empty','');git('add','-N','--','作業 A/empty');
+  const pending=id();git('add','--','作業 A/empty');assert.notEqual(id(),pending);
+  const name='\ufeffleading';
+  writeFileSync(path.join(root,name),'first');
+  const digest=()=>targetIdentity(root,[name]).targetId;
+  const before=digest();writeFileSync(path.join(root,name),'second');assert.notEqual(digest(),before);
+});

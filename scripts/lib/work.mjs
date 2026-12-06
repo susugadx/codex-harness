@@ -57,6 +57,11 @@ export function reserve(work, { id, role, kind = 'initial', writes = [], checkou
   if (kind === 'fix' && ['worker','parent'].includes(role) &&
       limitReached('fixes',a=>a.kind === kind && ['worker','parent'].includes(a.role))) throw new Error('fix limit reached');
   if (kind === 'infra-retry' && limitReached('infraRetries',a=>a.kind === kind)) throw new Error('retry limit reached');
+  if (kind === 'infra-retry') {
+    const previous = work.attempts.findLast(a => a.role === role);
+    if (!previous || !['failed','stopped'].includes(previous.state))
+      throw new Error('infra retry requires an unsuccessful attempt on the same target');
+  }
   if (kind === 'fix' && role === 'harness-qa' &&
       limitReached('fixes',a=>a.role === role && a.kind === kind)) throw new Error('recheck limit reached');
   if ((kind !== 'initial' || progress !== undefined) &&

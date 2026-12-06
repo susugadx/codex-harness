@@ -91,3 +91,13 @@ test('振り返りは同一の根拠をまとめ、重大な未解決・根拠�
   const result=retrospective([a,{...a,evidence:['review:2','qa:1']}]);
   assert.equal(result.length,1);assert.deepEqual(result[0].evidence,['qa:1','review:2']);
 });
+
+test('通常の再レビューをインフラ再試行として数えない',()=>{
+  const w=newWork('job',{reviews:1});
+  const base={role:'harness-reviewer',agent:'independent',targetId:sha256('job')};
+  const retry={...base,id:'again',kind:'infra-retry',progress:sha256('changed')};
+  assert.throws(()=>reserve(w,retry),/unsuccessful/);
+  reserve(w,{...base,id:'review'});settle(w,'review','completed');
+  assert.throws(()=>reserve(w,retry),/unsuccessful|limit reached/);
+  assert.throws(()=>reserve(w,{...retry,kind:'fix'}),/limit reached/);
+});

@@ -50,7 +50,7 @@ export function checkedFile(root, name) {
 // Index and raw worktree bytes have separate identities. A rename includes the old and new names.
 export function targetIdentity(directory, scope) {
   const root = realpathSync.native(directory);
-  if (realpathSync.native(git(root, ['rev-parse', '--show-toplevel']).trimEnd()) !== root) throw new Error('expected Git root');
+  if (realpathSync.native(git(root, ['rev-parse', '--show-toplevel']).replace(/\n$/, '')) !== root) throw new Error('expected Git root');
   if (!Array.isArray(scope) || !scope.length) throw new Error('explicit scope required');
   const paths = [...new Set(scope.map(relativeName))].sort();
   let base;

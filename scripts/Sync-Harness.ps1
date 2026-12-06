@@ -6,7 +6,7 @@
 Plan は既定で読み取り専用。Apply は競合がない場合だけ書き込む。
 Verify は対象のハッシュと発見候補を返す。
 Restore は直近の適用から選択範囲を復元し、手編集したファイルを保持する。
-中断時は表示された対象を確認後、Recover に同じ planDigest を渡して中断前へ戻す。復旧後は Plan からやり直す。
+中断時は表示された対象を確認後、Recover に Scope と同じ planDigest を渡して中断前へ戻す。復旧後は Plan からやり直す。
 適用と復元は隔離先の backups/harness-sync に元バイトと中断回復情報を保存する。
 .PARAMETER DestinationRoot
 Windows のローカル AppData/Temp または Linux の /tmp の直下または配下にある、
@@ -35,6 +35,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'HarnessDistribution.Paths.ps1')
 . (Join-Path $PSScriptRoot 'HarnessDistribution.Transaction.ps1')
 
+$scopeSpecified = $PSBoundParameters.ContainsKey('Scope')
 function Invoke-HarnessSync {
     $result = $null
     if (!$DestinationRoot) { throw 'destination-root-required' }
@@ -64,7 +65,7 @@ function Invoke-HarnessSync {
                    beforeHash = $_.beforeHash; afterHash = $_.afterHash }
             })
             $report.planDigest = $state.recoveryDigest
-            if ($Mode -ne 'Recover' -or !$ExpectedPlanDigest) {
+            if ($Mode -ne 'Recover' -or !$scopeSpecified -or !$ExpectedPlanDigest) {
                 $report.status = 'PendingRecovery'
                 return @{ report = $report; code = 2 }
             }
@@ -74,7 +75,7 @@ function Invoke-HarnessSync {
                 return @{ report = $report; code = 2 }
             }
             $null = $state.Remove('recoveryDigest')
-            $undone = Undo-SyncPending $root $state
+            $undone = Undo-SyncPending $root $state -Explicit
             $report.recoveryWrites = $undone.writes
             if ($undone.conflicts.Count -gt 0) {
                 $report.status = 'Conflict'

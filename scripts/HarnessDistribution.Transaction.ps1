@@ -239,7 +239,7 @@ function Set-SyncManagedFile([string] $Root, $Change, [switch] $Undo) {
     }
 }
 
-function Undo-SyncPending([string] $Root, $State) {
+function Undo-SyncPending([string] $Root, $State, [switch] $Explicit) {
     $changes = $State.pending.changes
     $completed = [Collections.Generic.List[object]]::new()
     $conflicts = @(
@@ -254,6 +254,8 @@ function Undo-SyncPending([string] $Root, $State) {
             }
         }
     )
+    # 明示復旧は全件の事前照合後に書く。処理中の障害は回収できる分を巻き戻す。
+    if ($Explicit -and $conflicts.Count) { return @{ writes = 0; conflicts = $conflicts } }
     for ($index = $completed.Count - 1; $index -ge 0; $index--) {
         Set-SyncManagedFile $Root $completed[$index] -Undo
     }

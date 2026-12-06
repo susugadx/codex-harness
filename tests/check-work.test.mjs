@@ -162,3 +162,40 @@ test('過去の重大所見と未検証は別runの無関係な差分や別の�
   services.runRole=async(lab,q)=>({...await run(lab,q),resolutions:q.prior.map(({id})=>({id,evidence:'src/store.mjs and CSV tested with zero',status:'resolved'}))});
   assert.equal((await retry('fourth')).ok,true);
 });
+
+test('単独の未検証を引き継ぎ、後続試行の解決を先の判定に混ぜない',async t=>{
+  const {standaloneResult}=await import('../scripts/lib/check-work.mjs');
+  const {lab,services}=await fixture(t);
+  const dir=path.join(lab.root,'control/.reviews/daily');
+  const role='harness-qa';
+  const record=async(attemptId,extra={})=>{
+    const targetId=sha256(attemptId);
+    reserveReviews(dir,{job:'daily',attemptId,role,progress:targetId,targetId});
+    const r={...await services.runRole(lab,{workId:'daily',attemptId,role,targetId}),...extra};
+    const snapshot=recordReview(dir,attemptId,r);
+    return ()=>standaloneResult(dir,snapshot,r);
+  };
+  const first=await record('one',{incomplete:true,unverified:['not checked']});
+  const second=await record('two',{resolutions:[]});
+  assert.equal(second().ok,false);
+  const third=await record('three',{resolutions:[{id:first().pending[0].id,status:'resolved',evidence:'test passed at store.mjs'}]});
+  assert.equal(third().ok,true);
+  assert.equal(second().ok,false);
+  assert.equal(second().pending.length,1);
+});
+test('同じ実体の案件名の大小文字だけが変わった場合は保存済みの仕事IDを使う',async t=>{
+  const {lab,cwd,args,services}=await fixture(t);
+  assert.equal((await checkWork(lab,args,services)).ok,true);
+  const next={...args,job:'DAILY',attemptId:'two'};
+  writeFileSync(path.join(cwd,'src/csv.mjs'),'// integrated');
+  if (process.platform==='win32') {
+    const summary=await checkWork(lab,next,services);
+    assert.equal(summary.ok,true);
+    assert.equal(summary.workId,'daily');
+    assert.ok(summary.roles.every(r=>r.workId==='daily'));
+  } else {
+    const alternate=path.join(lab.root,'jobs','DAILY');
+    mkdirSync(alternate);
+    assert.throws(()=>reserveReviews(path.join(lab.root,'control/.reviews/daily'),{...next,lab,progress:sha256('x')}),/identity/);
+  }
+});

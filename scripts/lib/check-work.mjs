@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readFileSync,readdirSync } from 'node:fs';
+import { readFileSync,readdirSync,realpathSync } from 'node:fs';
 import { code,roles,saveNew,source } from './lab.mjs';
 import { runRole,jobRoot } from './native-run.mjs';
 import { snapshotEvalWorkspace } from './eval-cases.mjs';
@@ -36,7 +36,7 @@ function openIssues(directory,work) {
 }
 
 // 単独起動と Check は同じ台帳・保存先を共有する。予約と同じロック内で照合する。
-export function reserveReviews(directory,{job,attemptId,caseId,role,progress,targetId}) {
+export function reserveReviews(directory,{job,attemptId,caseId,role,progress,targetId,lab}) {
   const names=role?[role]:roles;
   const ids=names.map(name=>role?attemptId:attemptId+'-'+name);
   if (!code(attemptId)||!ids.every(code)||(role&&(!roles.includes(role)||/-report$/i.test(attemptId))))
@@ -47,7 +47,11 @@ export function reserveReviews(directory,{job,attemptId,caseId,role,progress,tar
     const w=old??newWork(job);
     const taken=new Set(['work.json',...readdirSync(directory),...w.attempts.map(a=>a.id+'.json')].map(s=>s.toLowerCase()));
     if (outputs.some(id=>taken.has(relativeName(id+'.json').toLowerCase()))) throw new Error('attempt already used');
-    if(w.workId!==job)throw new Error('job identity mismatch');
+    if(w.workId!==job) {
+      const rootOf=name=>realpathSync.native(jobRoot(lab,path.join(lab.root,'jobs',relativeName(name))));
+      if(!lab || !code(w.workId) || w.workId.toLowerCase()!==job.toLowerCase() ||
+          rootOf(w.workId)!==rootOf(job)) throw new Error('job identity mismatch');
+    }
     if(w.attempts.some(a=>a.state==='running'))throw new Error('review already running');
     prior=openIssues(directory,w);
     if (caseId) {
@@ -65,7 +69,7 @@ export function recordReview(directory,id,result) {
   if(!code(id))throw new Error('invalid review attempt');
   const file=path.join(directory,relativeName(id+'.json'));
   let failure;
-  updateLedger(directory,w=>{
+  const snapshot=updateLedger(directory,w=>{
     if(!w?.attempts.some(a=>a.id===id&&a.state==='running'&&roles.includes(a.role)))
       throw new Error('unknown or settled review attempt');
     try { saveNew(file,result); w.attempts.find(a=>a.id===id).receiptHash=sha256(JSON.stringify(result,null,2)); } catch(e) { failure=e; }
@@ -73,6 +77,13 @@ export function recordReview(directory,id,result) {
     return w;
   });
   if(failure)throw failure;
+  return snapshot;
+}
+
+// この受領時点までの履歴だけを使う。後続の予約や解決は混ぜない。
+export function standaloneResult(directory,snapshot,result) {
+  const pending=openIssues(directory,snapshot)[result.role] ?? [];
+  return {...result,pending,ok:result.verified===true && result.incomplete===false && pending.length===0};
 }
 
 // Single entry for the trusted technical lead after integrating an approved synthetic change.
@@ -87,7 +98,7 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
   const tests=[],outstanding=[],evidence=[];
   const requests=JSON.parse(readFileSync(path.join(source,'evals/cases/requests.json'),'utf8'));
   const requirements=requests[caseId][0].prompt;
-  const {work,ids,prior}=reserveReviews(directory,{job,attemptId,caseId,targetId,progress:reviewProgress(lab,targetId)});
+  const {work,ids,prior}=reserveReviews(directory,{lab,job,attemptId,caseId,targetId,progress:reviewProgress(lab,targetId)});
   try {
     const result=await services.measureChecks(lab,{prepared:{workspace:cwd,trial:{trialId:job,caseId,variant:'candidate'}},phase:'after',deadline:operationDeadline(work)});
     const expected=JSON.parse(readFileSync(path.join(source,'evals/cases/rubrics.json'),'utf8'))[caseId].phases.after;
@@ -96,23 +107,23 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
     tests.push({name:caseId,source:complete?'process':'unobserved',targetId,exit:result.exitCode??null,count:complete?Object.keys(expected).length:0});
   } catch { outstanding.push('正規テストの実行証拠が不足'); }
   // 1回の起動で監督側と担当の2枠を使う。先の組の回収前に次を起動しない。
-  let failure;
+  let failure,state;
   for (const [i,role] of roles.entries()) {
     let r;
     try {
-      r=await services.runRole(lab,{cwd,role,prior:prior[role],workId:job,attemptId:ids[i],targetId,scope,...roleWatchdog(work),
+      r=await services.runRole(lab,{cwd,role,prior:prior[role],workId:work.workId,attemptId:ids[i],targetId,scope,...roleWatchdog(work),
         requirements:role==='harness-qa'?{task:requirements,tests}:requirements,phase:'after'});
     } catch(e) {
-      r={workId:job,attemptId:ids[i],role,targetId,verified:false,problems:['担当の実行または回収失敗'],usage:e.usage??null};
+      r={workId:work.workId,attemptId:ids[i],role,targetId,verified:false,problems:['担当の実行または回収失敗'],usage:e.usage??null};
     }
-    try { recordReview(directory,ids[i],r); } catch (error) { failure ??= error; }
+    try { state=recordReview(directory,ids[i],r); } catch (error) { failure ??= error; }
     evidence.push(r);
   }
   if(failure)throw failure;
   let latest;
   try { latest=targetIdentity(cwd,scope).targetId; } catch { outstanding.push('統合後の対象を再計算できない'); }
   if ((await snapshotEvalWorkspace(cwd)).digest!==initial.digest) outstanding.push('テストに使った作業ツリーが変更された');
-  const state=JSON.parse(readFileSync(path.join(directory,'work.json'),'utf8'));
+
   for(const [role,items] of Object.entries(openIssues(directory,state))) {
     if(items.length)outstanding.push(role+' 持ち越し・未解決 '+items.length+' 件');
   }
@@ -121,7 +132,7 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
   const improvements=retrospective(repeated.length<2?[]:[{cause:'複数の担当で独立証拠を回収できない',
     evidence:repeated.map(a=>a.id),impact:'検証をやり直す必要がある',proposal:'最初に失敗した記録に基づきCLI互換性の検査を追加する',
     measure:'同じCLIでB3の回収率と再試行数を比較する'}]);
-  const summary={...decision,ok:decision.status==='技術完了・受け入れ待ち',workId:job,targetId:latest??null,tests,roles:evidence,
+  const summary={...decision,ok:decision.status==='技術完了・受け入れ待ち',workId:work.workId,targetId:latest??null,tests,roles:evidence,
     elapsedMs:Date.now()-state.start,usage:evidence.map(r=>({role:r.role,usage:r.usage??null})),
     manualStarts:0,manualCopies:0,improvements,ownerDecision:decision.problems.length?'親が原因と安全な再検証方法を確認':'最終受け入れ'};
   saveNew(path.join(directory,attemptId+'-report.json'),summary);

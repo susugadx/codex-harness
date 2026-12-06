@@ -101,14 +101,14 @@ async function main() {
   const cwd=jobRoot(lab,path.join(root,'jobs',job)), role=mode === 'QA' ? 'harness-qa' : 'harness-reviewer';
   const dir=reviewDirectory(lab,runId,job);
   const targetId=targetIdentity(cwd,scope).targetId;
-  const {reserveReviews,recordReview}=await import('./check-work.mjs');
-  const {work,prior}=reserveReviews(dir,{job,attemptId,role,targetId,progress:reviewProgress(lab,targetId)});
+  const {reserveReviews,recordReview,standaloneResult}=await import('./check-work.mjs');
+  const {work,prior}=reserveReviews(dir,{lab,job,attemptId,role,targetId,progress:reviewProgress(lab,targetId)});
   let result;
   try {
-    result=await runRole(lab,{cwd,workId:job,attemptId,role,scope,targetId,prior:prior[role],...roleWatchdog(work)});
+    result=await runRole(lab,{cwd,workId:work.workId,attemptId,role,scope,targetId,prior:prior[role],...roleWatchdog(work)});
   } catch(e) { result={verified:false,problems:[safeError(e)],usage:e.usage??null}; }
-  recordReview(dir,attemptId,result);
-  return {...result,ok:result.verified && !result.incomplete};
+  const snapshot=recordReview(dir,attemptId,result);
+  return standaloneResult(dir,snapshot,{...result,role});
 }
 try { const r=await main(); print(r); if (r.ok === false) process.exitCode=2; }
 catch(e) { print({status:'未完了・判断待ち',problem:safeError(e),inventory:e.inventory});process.exitCode=2; }

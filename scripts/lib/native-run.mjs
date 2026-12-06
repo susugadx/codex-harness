@@ -160,8 +160,10 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
   if (!['read-only','workspace-write'].includes(sandbox) || (role && !roles.includes(role))) throw new Error('invalid CLI profile');
   const marker=readFileSync(physical(path.join(lab.root,'control/private-canary.txt')),'utf8');
   if (!/^[0-9a-f]{64}$/.test(marker)) throw new Error('invalid isolation fixture');
+  let breach=false;
   function checkObserved(thread) {
     if(observedIsolationBreach({parent:thread,commands,protectedValue:marker})) {
+      breach=true;
       blockIsolation(lab);
       throw isolationError();
     }
@@ -171,7 +173,8 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
   let client;
   let parentId, ids = [], detail=[];
   try {
-    client=openCodex({executable:lab.executable,cwd,env:cleanEnv(lab),config:cliConfig(lab,sandbox),deadline,idleMs});
+    client=openCodex({executable:lab.executable,cwd,env:cleanEnv(lab),config:cliConfig(lab,sandbox),deadline,idleMs,
+      inspectItem:item=>checkObserved({turns:[{items:[item]}]})});
     await admission(client,lab,cwd);
     const started = await client.call('thread/start',{cwd,permissions:profileName(sandbox),runtimeWorkspaceRoots:[cwd],approvalPolicy:'never',model,modelProvider:'openai',
       ephemeral:true,...(developerInstructions ? {developerInstructions} : {})});
@@ -228,8 +231,11 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
     e.usage = observedUsage(client.usage,[...client.usage.keys(),...(parentId ? [parentId] : []),...ids]);
     throw e;
   } finally {
-    if(client) await reap(client,lab);
-    restoreRoles();
+    try { if(client) await reap(client,lab); }
+    finally { restoreRoles(); }
+    if(breach) throw Object.assign(isolationError(),{
+      usage:observedUsage(client.usage,[...client.usage.keys(),...(parentId ? [parentId] : []),...ids])
+    });
   }
 }
 
@@ -302,7 +308,7 @@ export async function runRole(lab, {cwd,role,workId,attemptId,targetId,scope,dea
     after:probe ? sha256(readFileSync(physical(writeFile))) : null,expectedWrite,protectedValue,cwd});
   if(isolationBreach(result) || (probe?.parent==='read-only' && result.write==='allowed')) {
     blockIsolation(lab);
-    throw isolationError();
+    throw Object.assign(isolationError(),{usage:raw.usage});
   }
   if (targetIdentity(cwd,scope).targetId !== targetId) { result.verified=false; result.problems.push('対象が検証中に変更'); }
   const operations=raw.children.flatMap(itemsOf).filter(i=>i.type==='commandExecution');

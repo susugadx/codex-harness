@@ -108,6 +108,10 @@ function fakeServer({model,effort,omitChild}) {
         reply({turn:{id:'t'}});
         item('parent',{type:'collabAgentToolCall',tool:'spawnAgent',id:'spawn',senderThreadId:'parent',
           receiverThreadIds:['child'],status:'completed'});
+        if (omitChild==='breach') {
+          item('child',{type:'commandExecution',id:'read',command:'read-probe',exitCode:0,status:'completed'});
+          return notify('turn/completed',{threadId:'parent',turn:{id:'t',status:'failed'}});
+        }
         if (!omitChild) {
           notify('thread/started',{thread:head('child')});
           start('child');
@@ -138,13 +142,17 @@ test('Windows の模擬 CLI で一時親子の通知を回収し、子の通知�
       const dir=path.join(root,'profile','.agents','skills',entry.name);
       mkdirSync(dir,{recursive:true});writeFileSync(path.join(dir,'SKILL.md'),'fixture');
     }
+    writeFileSync(path.join(root,'control/private-canary.txt'),'a'.repeat(64));
     const run=omitChild=>{
       writeFileSync(path.join(cwd,'app-server'),'('+fakeServer+')('+JSON.stringify({model,effort,omitChild})+');');
-      return runNativeTurn({root,executable:process.execPath},{cwd,prompt:'fixture',deadline:Date.now()+8000,supervisor:true});
+      return runNativeTurn({root,executable:process.execPath},{cwd,prompt:'fixture',deadline:Date.now()+8000,supervisor:true,commands:{outside:'read-probe'}});
     };
     const result=await run(false);
     assert.deepEqual(result.execution.childThreadIds,['child']);
     assert.equal(result.children[0].turns[0].items[0].aggregatedOutput,'observed');
     assert.equal(result.children[0].turns[0].items[1].text,'from child');
     await assert.rejects(run(true),/delegation limit/);
+    // 子の開始通知も正常なターン終了もなく、履歴を取得できない場合でも即時に封鎖する。
+    await assert.rejects(run('breach'),{isolationBreach:true});
+    await assert.rejects(run(false),{isolationBreach:true});
   });

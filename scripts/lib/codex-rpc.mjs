@@ -26,7 +26,7 @@ async function groupStopped(pid) {
 
 // A fresh trusted CLI process owns every thread ID returned over this pipe.
 // Only a bounded subset of replies leaves the verifier. No transcript is logged.
-export function openCodex({ executable, cwd, env, config, deadline, idleMs }) {
+export function openCodex({ executable, cwd, env, config, deadline, idleMs, inspectItem }) {
   if (idleMs !== undefined && (!Number.isSafeInteger(idleMs) || idleMs <= 0 || idleMs > 2147483647))
     throw new Error('invalid idle interval');
   if (!(deadline === null && idleMs !== undefined) && !Number.isFinite(deadline)) throw new Error('invalid deadline');
@@ -44,7 +44,7 @@ export function openCodex({ executable, cwd, env, config, deadline, idleMs }) {
   const send = msg => child.stdin.write(JSON.stringify(msg) + '\n');
   function fail(reason) {
     if (failure) return;
-    failure = new Error(reason);
+    failure = reason instanceof Error ? reason : new Error(reason);
     if (reason==='CLI pipe closed' || reason==='CLI closed before pending request completed') {
       failure.code='HARNESS_INFRASTRUCTURE_FAILURE'; failure.retryable=true;
     }
@@ -81,10 +81,16 @@ export function openCodex({ executable, cwd, env, config, deadline, idleMs }) {
   child.once('exit', () => { kill(); fail('CLI closed before pending request completed'); });
   child.on('close', () => { exitSeen=true; clearTimeout(timeout); fail('CLI closed before pending request completed'); });
   output.on('line', line => {
-    if (failure) return;
+    if (failure && !inspectItem) return;
     let msg;
     try { msg = JSON.parse(line); } catch { fail('invalid CLI frame'); kill(); return; }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) { fail('invalid CLI frame'); kill(); return; }
+    // 履歴の取得やターンの成否を待たず、終了中のバッファに残った通知も検査する。
+    if (inspectItem && msg.method==='item/completed' && msg.params?.item) {
+      try { inspectItem(msg.params.item); }
+      catch (error) { fail(error); kill(); return; }
+    }
+    if (failure) return;
     const now = Date.now();
     if (now >= stopAt) { expire(); return; }
     if (msg.id === undefined) {

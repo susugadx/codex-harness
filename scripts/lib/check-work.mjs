@@ -63,7 +63,9 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
       Object.entries(expected).every(([k,v])=>result.outcomes?.[k]===v);
     tests.push({name:caseId,source:complete?'process':'unobserved',targetId,exit:result.exitCode??null,count:complete?Object.keys(expected).length:0});
   } catch { outstanding.push('正規テストの実行証拠が不足'); }
-  const collected=await Promise.allSettled(roles.map(async(role,i)=>{
+  // 1回の起動で監督側と担当の2枠を使う。先の組の回収前に次を起動しない。
+  let failure;
+  for (const [i,role] of roles.entries()) {
     let r;
     try {
       r=await services.runRole(lab,{cwd,role,workId:job,attemptId:ids[i],targetId,scope,...roleWatchdog(work),
@@ -71,11 +73,10 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
     } catch(e) {
       r={workId:job,attemptId:ids[i],role,targetId,verified:false,problems:['担当の実行または回収失敗'],usage:e.usage??null};
     }
-    recordReview(directory,ids[i],r);
+    try { recordReview(directory,ids[i],r); } catch (error) { failure ??= error; }
     evidence.push(r);
-  }));
-  const failed=collected.find(r=>r.status==='rejected');
-  if(failed)throw failed.reason;
+  }
+  if(failure)throw failure;
   let latest;
   try { latest=targetIdentity(cwd,scope).targetId; } catch { outstanding.push('統合後の対象を再計算できない'); }
   if ((await snapshotEvalWorkspace(cwd)).digest!==initial.digest) outstanding.push('テストに使った作業ツリーが変更された');

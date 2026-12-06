@@ -104,3 +104,11 @@ test('両版の匿名票で全10試行と比較件数を再集計し、初回集
   writeFileSync(candidateBallot, readFileSync(otherBallot));
   assert.throws(() => assessBallot({ root }, 'ac', 'ac-E4-candidate'), /does not match/);
 });
+
+test('最長の仕事IDに属するE4試行だけを許可する',async()=>{
+  const {validBallotId}=await import('../scripts/lib/assess-ballot.mjs');
+  const run='x'.repeat(64);
+  for(const v of ['baseline','candidate'])assert.equal(validBallotId(run,run+'-E4-'+v),true);
+  for(const bad of ['x-E4-candidate',run+'-E1-candidate',run+'-E4-candidate/..'])assert.equal(validBallotId(run,bad),false);
+  assert.equal(validBallotId(run+'a',run+'a-E4-baseline'),false);
+});

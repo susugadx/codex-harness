@@ -27,7 +27,15 @@ async function fixture(t) {
 }
 test('共通入口が2担当を起動・回収し1報にまとめる（注入した架空の観測）',async t=>{
   const {lab,args,services}=await fixture(t);
+  let active=0,peak=0;
+  const run=services.runRole;
+  services.runRole=async(...params)=>{
+    peak=Math.max(peak,++active);
+    try {await new Promise(resolve=>setTimeout(resolve,10));return await run(...params);}
+    finally {active--;}
+  };
   const r=await checkWork(lab,args,services);
+  assert.equal(peak,1);
   assert.equal(r.ok,true);assert.equal(r.roles.length,2);assert.equal(r.manualCopies,0);assert.deepEqual(r.improvements,[]);
   assert.ok(existsSync(path.join(lab.root,'control/test/work/daily/a-report.json')));
   await assert.rejects(checkWork(lab,args,services),/attempt already/);

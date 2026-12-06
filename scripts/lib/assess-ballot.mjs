@@ -64,8 +64,11 @@ function assessTrial(original, input) {
     ballotDigest: input.ballotDigest, reviewDigest: input.reviewDigest, originalScoreDigest: digest(score) };
 }
 
+export function validBallotId(runId, trialId) {
+  return code(runId) && variants.some(v => trialId === runId + '-E4-' + v);
+}
 export function assessBallot(lab, runId, trialId) {
-  if (!code(runId) || !variants.some(v => trialId === runId + '-E4-' + v)) throw new Error('unknown consultation trial');
+  if (!validBallotId(runId, trialId)) throw new Error('unknown consultation trial');
   const control = physical(path.join(lab.root, 'control', runId, 'eval'));
   const summaryPath = path.join(control, 'summary.json');
   const original = existsSync(summaryPath) ? json(physical(summaryPath)) : undefined;

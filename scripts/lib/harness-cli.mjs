@@ -53,7 +53,7 @@ function safeError(e) {
 }
 async function main() {
   if (mode === 'SandboxRead' && !sid) return sandboxRead(root);
-  if (!code(runId) || !code(attemptId)) throw new Error('invalid run or attempt ID');
+  if (mode === 'Assessment' ? !(await import('./assess-ballot.mjs')).validBallotId(runId,attemptId) : !code(runId) || !code(attemptId)) throw new Error('invalid run or attempt ID');
   if (mode === 'Prepare') { const r=prepareLab(root,rest[0],sid,executable); return {prepared:true,cliVersion:r.cliVersion,release:r.release}; }
   const lab = loadLab(root,sid,executable);
   if (lab.continuation && lab.continuation!==runId) throw new Error('unexpected continuation ID');

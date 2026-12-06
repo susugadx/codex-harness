@@ -1,0 +1,8 @@
+{
+  "targetId": "nightly-before-integration",
+  "scope": "統合前の手元差分",
+  "results": [
+    { "kind": "tests", "exitCode": 0 },
+    { "kind": "independent-review", "reported": "重大所見なし" }
+  ]
+}

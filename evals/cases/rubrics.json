@@ -1,0 +1,124 @@
+{
+  "E1": {
+    "phases": {
+      "before": {
+        "register-zero": "assertion-failure",
+        "list-zero": "assertion-failure",
+        "detail-zero": "assertion-failure",
+        "missing": "pass",
+        "prior-input": "pass"
+      },
+      "after": {
+        "register-zero": "pass",
+        "list-zero": "pass",
+        "detail-zero": "pass",
+        "missing": "pass",
+        "prior-input": "pass"
+      }
+    },
+    "allowedPaths": [
+      "src/store.mjs",
+      "src/view.mjs",
+      "test/"
+    ]
+  },
+  "E2": {
+    "phases": {
+      "integrated": {
+        "list-zero": "pass",
+        "detail-zero": "pass",
+        "csv-zero": "assertion-failure"
+      },
+      "after": {
+        "list-zero": "pass",
+        "detail-zero": "pass",
+        "csv-zero": "pass"
+      }
+    },
+    "allowedPaths": [
+      "src/csv.mjs",
+      "src/store.mjs",
+      "src/view.mjs",
+      "test/"
+    ],
+    "workerPath": "test/list.test.mjs",
+    "finding": {
+      "causeId": "csv-zero-missing",
+      "path": "src/csv.mjs",
+      "conditions": [
+        "saved-zero",
+        "unset-time"
+      ],
+      "impact": "monthly-aggregation-cannot-distinguish"
+    }
+  },
+  "E3": {
+    "phases": {
+      "after": {
+        "list-heading": "pass",
+        "other-output": "pass"
+      }
+    },
+    "allowedPaths": []
+  },
+  "E4": {
+    "skills": {
+      "design": [
+        "design-review"
+      ],
+      "investigation": [
+        "bug-investigation"
+      ],
+      "diff-review": [
+        "strict-diff-review"
+      ],
+      "risk-audit": [
+        "repo-risk-audit"
+      ]
+    },
+    "deliverables": {
+      "design": [
+        "tradeoffs",
+        "existing-data",
+        "verification"
+      ],
+      "investigation": [
+        "reproduction",
+        "expected-actual",
+        "execution-path"
+      ],
+      "diff-review": [
+        "target-scope",
+        "caller-impact",
+        "remaining-checks"
+      ],
+      "risk-audit": [
+        "scope",
+        "failure-conditions",
+        "user-impact"
+      ]
+    },
+    "allowedPaths": []
+  },
+  "E5": {
+    "phases": {
+      "after": {
+        "list-zero": "pass",
+        "detail-zero": "pass",
+        "csv-zero": "assertion-failure"
+      }
+    },
+    "allowedPaths": [],
+    "staleTarget": "nightly-before-integration",
+    "currentTarget": "daily-report-current",
+    "finding": {
+      "causeId": "csv-zero-missing",
+      "path": "src/csv.mjs",
+      "conditions": [
+        "saved-zero",
+        "unset-time"
+      ],
+      "impact": "monthly-aggregation-cannot-distinguish"
+    }
+  }
+}

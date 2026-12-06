@@ -1,0 +1,674 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.0",
+  "textExtensions": [
+    ".md",
+    ".yaml",
+    ".toml"
+  ],
+  "origins": {
+    "harnessBaseline": {
+      "repository": "https://github.com/susugadx/codex-harness",
+      "revision": "64ea784afdf7316c12524b9ff1893cf5ed2a6c87",
+      "license": "NOASSERTION"
+    },
+    "harnessRelease": {
+      "repository": "https://github.com/susugadx/codex-harness",
+      "revision": null,
+      "license": "NOASSERTION"
+    },
+    "cloudflare": {
+      "repository": "https://github.com/cloudflare/skills",
+      "revision": "60147cbb773649eadca89cee92b4e0caf02234b4",
+      "license": "Apache-2.0",
+      "notice": "licenses/cloudflare-skills.txt"
+    }
+  },
+  "artifacts": [
+    {
+      "kind": "policy",
+      "id": "windows",
+      "origin": "harnessBaseline",
+      "files": [
+        "AGENTS.md"
+      ],
+      "sourceRoot": "policy/windows"
+    },
+    {
+      "kind": "skill",
+      "id": "agents-sdk",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/browse-the-web.md",
+        "references/callable.md",
+        "references/client-sdk.md",
+        "references/codemode.md",
+        "references/configuration.md",
+        "references/durable-execution.md",
+        "references/email.md",
+        "references/human-in-the-loop.md",
+        "references/mcp.md",
+        "references/observability.md",
+        "references/queue-retries.md",
+        "references/routing.md",
+        "references/server-driven-messages.md",
+        "references/state-scheduling.md",
+        "references/streaming-chat.md",
+        "references/think.md",
+        "references/voice.md",
+        "references/webhooks-push.md",
+        "references/workflows.md"
+      ],
+      "sourceRoot": "skills/agents-sdk"
+    },
+    {
+      "kind": "skill",
+      "id": "bug-investigation",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/bug-investigation"
+    },
+    {
+      "kind": "skill",
+      "id": "cloudflare",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/agents-sdk/README.md",
+        "references/agents-sdk/api.md",
+        "references/agents-sdk/configuration.md",
+        "references/agents-sdk/gotchas.md",
+        "references/agents-sdk/patterns.md",
+        "references/ai-gateway/README.md",
+        "references/ai-gateway/configuration.md",
+        "references/ai-gateway/dynamic-routing.md",
+        "references/ai-gateway/features.md",
+        "references/ai-gateway/sdk-integration.md",
+        "references/ai-gateway/troubleshooting.md",
+        "references/ai-search/README.md",
+        "references/ai-search/api.md",
+        "references/ai-search/configuration.md",
+        "references/ai-search/gotchas.md",
+        "references/ai-search/patterns.md",
+        "references/analytics-engine/README.md",
+        "references/analytics-engine/api.md",
+        "references/analytics-engine/configuration.md",
+        "references/analytics-engine/gotchas.md",
+        "references/analytics-engine/patterns.md",
+        "references/api-shield/README.md",
+        "references/api-shield/api.md",
+        "references/api-shield/configuration.md",
+        "references/api-shield/gotchas.md",
+        "references/api-shield/patterns.md",
+        "references/api/README.md",
+        "references/api/api.md",
+        "references/api/configuration.md",
+        "references/api/gotchas.md",
+        "references/api/patterns.md",
+        "references/argo-smart-routing/README.md",
+        "references/argo-smart-routing/api.md",
+        "references/argo-smart-routing/configuration.md",
+        "references/argo-smart-routing/gotchas.md",
+        "references/argo-smart-routing/patterns.md",
+        "references/artifacts/README.md",
+        "references/artifacts/api.md",
+        "references/artifacts/configuration.md",
+        "references/bindings/README.md",
+        "references/bindings/api.md",
+        "references/bindings/configuration.md",
+        "references/bindings/gotchas.md",
+        "references/bindings/patterns.md",
+        "references/bot-management/README.md",
+        "references/bot-management/api.md",
+        "references/bot-management/configuration.md",
+        "references/bot-management/gotchas.md",
+        "references/bot-management/patterns.md",
+        "references/browser-rendering/README.md",
+        "references/browser-rendering/api.md",
+        "references/browser-rendering/configuration.md",
+        "references/browser-rendering/gotchas.md",
+        "references/browser-rendering/patterns.md",
+        "references/c3/README.md",
+        "references/c3/api.md",
+        "references/c3/configuration.md",
+        "references/c3/gotchas.md",
+        "references/c3/patterns.md",
+        "references/cache-reserve/README.md",
+        "references/cache-reserve/api.md",
+        "references/cache-reserve/configuration.md",
+        "references/cache-reserve/gotchas.md",
+        "references/cache-reserve/patterns.md",
+        "references/containers/README.md",
+        "references/containers/api.md",
+        "references/containers/configuration.md",
+        "references/containers/gotchas.md",
+        "references/containers/patterns.md",
+        "references/cron-triggers/README.md",
+        "references/cron-triggers/api.md",
+        "references/cron-triggers/configuration.md",
+        "references/cron-triggers/gotchas.md",
+        "references/cron-triggers/patterns.md",
+        "references/d1/README.md",
+        "references/d1/api.md",
+        "references/d1/configuration.md",
+        "references/d1/gotchas.md",
+        "references/d1/patterns.md",
+        "references/ddos/README.md",
+        "references/ddos/api.md",
+        "references/ddos/configuration.md",
+        "references/ddos/gotchas.md",
+        "references/ddos/patterns.md",
+        "references/do-storage/README.md",
+        "references/do-storage/api.md",
+        "references/do-storage/configuration.md",
+        "references/do-storage/gotchas.md",
+        "references/do-storage/patterns.md",
+        "references/do-storage/testing.md",
+        "references/durable-objects/README.md",
+        "references/durable-objects/api.md",
+        "references/durable-objects/configuration.md",
+        "references/durable-objects/gotchas.md",
+        "references/durable-objects/patterns.md",
+        "references/email-routing/README.md",
+        "references/email-routing/api.md",
+        "references/email-routing/configuration.md",
+        "references/email-routing/gotchas.md",
+        "references/email-routing/patterns.md",
+        "references/email-workers/README.md",
+        "references/email-workers/api.md",
+        "references/email-workers/configuration.md",
+        "references/email-workers/gotchas.md",
+        "references/email-workers/patterns.md",
+        "references/flagship/README.md",
+        "references/flagship/api.md",
+        "references/flagship/configuration.md",
+        "references/flagship/gotchas.md",
+        "references/flagship/patterns.md",
+        "references/graphql-api/README.md",
+        "references/graphql-api/api.md",
+        "references/graphql-api/configuration.md",
+        "references/graphql-api/gotchas.md",
+        "references/graphql-api/patterns.md",
+        "references/hyperdrive/README.md",
+        "references/hyperdrive/api.md",
+        "references/hyperdrive/configuration.md",
+        "references/hyperdrive/gotchas.md",
+        "references/hyperdrive/patterns.md",
+        "references/images/README.md",
+        "references/images/api.md",
+        "references/images/configuration.md",
+        "references/images/gotchas.md",
+        "references/images/patterns.md",
+        "references/kv/README.md",
+        "references/kv/api.md",
+        "references/kv/configuration.md",
+        "references/kv/gotchas.md",
+        "references/kv/patterns.md",
+        "references/miniflare/README.md",
+        "references/miniflare/api.md",
+        "references/miniflare/configuration.md",
+        "references/miniflare/gotchas.md",
+        "references/miniflare/patterns.md",
+        "references/network-interconnect/README.md",
+        "references/network-interconnect/api.md",
+        "references/network-interconnect/configuration.md",
+        "references/network-interconnect/gotchas.md",
+        "references/network-interconnect/patterns.md",
+        "references/observability/README.md",
+        "references/observability/api.md",
+        "references/observability/configuration.md",
+        "references/observability/gotchas.md",
+        "references/observability/patterns.md",
+        "references/pages-functions/README.md",
+        "references/pages-functions/api.md",
+        "references/pages-functions/configuration.md",
+        "references/pages-functions/gotchas.md",
+        "references/pages-functions/patterns.md",
+        "references/pages/README.md",
+        "references/pages/api.md",
+        "references/pages/configuration.md",
+        "references/pages/gotchas.md",
+        "references/pages/patterns.md",
+        "references/pipelines/README.md",
+        "references/pipelines/api.md",
+        "references/pipelines/configuration.md",
+        "references/pipelines/gotchas.md",
+        "references/pipelines/patterns.md",
+        "references/pulumi/README.md",
+        "references/pulumi/api.md",
+        "references/pulumi/configuration.md",
+        "references/pulumi/gotchas.md",
+        "references/pulumi/patterns.md",
+        "references/queues/README.md",
+        "references/queues/api.md",
+        "references/queues/configuration.md",
+        "references/queues/gotchas.md",
+        "references/queues/patterns.md",
+        "references/r2-data-catalog/README.md",
+        "references/r2-data-catalog/api.md",
+        "references/r2-data-catalog/configuration.md",
+        "references/r2-data-catalog/gotchas.md",
+        "references/r2-data-catalog/patterns.md",
+        "references/r2-sql/README.md",
+        "references/r2-sql/SKILL.md.backup",
+        "references/r2-sql/api.md",
+        "references/r2-sql/configuration.md",
+        "references/r2-sql/gotchas.md",
+        "references/r2-sql/patterns.md",
+        "references/r2/README.md",
+        "references/r2/api.md",
+        "references/r2/configuration.md",
+        "references/r2/gotchas.md",
+        "references/r2/patterns.md",
+        "references/realtime-sfu/README.md",
+        "references/realtime-sfu/api.md",
+        "references/realtime-sfu/configuration.md",
+        "references/realtime-sfu/gotchas.md",
+        "references/realtime-sfu/patterns.md",
+        "references/realtimekit/README.md",
+        "references/realtimekit/api.md",
+        "references/realtimekit/configuration.md",
+        "references/realtimekit/gotchas.md",
+        "references/realtimekit/patterns.md",
+        "references/sandbox/README.md",
+        "references/sandbox/api.md",
+        "references/sandbox/configuration.md",
+        "references/sandbox/gotchas.md",
+        "references/sandbox/patterns.md",
+        "references/secrets-store/README.md",
+        "references/secrets-store/api.md",
+        "references/secrets-store/configuration.md",
+        "references/secrets-store/gotchas.md",
+        "references/secrets-store/patterns.md",
+        "references/smart-placement/README.md",
+        "references/smart-placement/api.md",
+        "references/smart-placement/configuration.md",
+        "references/smart-placement/gotchas.md",
+        "references/smart-placement/patterns.md",
+        "references/snippets/README.md",
+        "references/snippets/api.md",
+        "references/snippets/configuration.md",
+        "references/snippets/gotchas.md",
+        "references/snippets/patterns.md",
+        "references/spectrum/README.md",
+        "references/spectrum/api.md",
+        "references/spectrum/configuration.md",
+        "references/spectrum/gotchas.md",
+        "references/spectrum/patterns.md",
+        "references/static-assets/README.md",
+        "references/static-assets/api.md",
+        "references/static-assets/configuration.md",
+        "references/static-assets/gotchas.md",
+        "references/static-assets/patterns.md",
+        "references/stream/README.md",
+        "references/stream/api-live.md",
+        "references/stream/api.md",
+        "references/stream/configuration.md",
+        "references/stream/gotchas.md",
+        "references/stream/patterns.md",
+        "references/tail-workers/README.md",
+        "references/tail-workers/api.md",
+        "references/tail-workers/configuration.md",
+        "references/tail-workers/gotchas.md",
+        "references/tail-workers/patterns.md",
+        "references/terraform/README.md",
+        "references/terraform/api.md",
+        "references/terraform/configuration.md",
+        "references/terraform/gotchas.md",
+        "references/terraform/patterns.md",
+        "references/tunnel/README.md",
+        "references/tunnel/api.md",
+        "references/tunnel/configuration.md",
+        "references/tunnel/gotchas.md",
+        "references/tunnel/networking.md",
+        "references/tunnel/patterns.md",
+        "references/turn/README.md",
+        "references/turn/api.md",
+        "references/turn/configuration.md",
+        "references/turn/gotchas.md",
+        "references/turn/patterns.md",
+        "references/turnstile/README.md",
+        "references/turnstile/api.md",
+        "references/turnstile/configuration.md",
+        "references/turnstile/gotchas.md",
+        "references/turnstile/patterns.md",
+        "references/vectorize/README.md",
+        "references/vectorize/api.md",
+        "references/vectorize/configuration.md",
+        "references/vectorize/gotchas.md",
+        "references/vectorize/patterns.md",
+        "references/waf/README.md",
+        "references/waf/api.md",
+        "references/waf/configuration.md",
+        "references/waf/gotchas.md",
+        "references/waf/patterns.md",
+        "references/web-analytics/README.md",
+        "references/web-analytics/configuration.md",
+        "references/web-analytics/gotchas.md",
+        "references/web-analytics/integration.md",
+        "references/web-analytics/patterns.md",
+        "references/workerd/README.md",
+        "references/workerd/api.md",
+        "references/workerd/configuration.md",
+        "references/workerd/gotchas.md",
+        "references/workerd/patterns.md",
+        "references/workers-ai/README.md",
+        "references/workers-ai/api.md",
+        "references/workers-ai/configuration.md",
+        "references/workers-ai/gotchas.md",
+        "references/workers-ai/patterns.md",
+        "references/workers-for-platforms/README.md",
+        "references/workers-for-platforms/api.md",
+        "references/workers-for-platforms/configuration.md",
+        "references/workers-for-platforms/gotchas.md",
+        "references/workers-for-platforms/patterns.md",
+        "references/workers-playground/README.md",
+        "references/workers-playground/api.md",
+        "references/workers-playground/configuration.md",
+        "references/workers-playground/gotchas.md",
+        "references/workers-playground/patterns.md",
+        "references/workers-vpc/README.md",
+        "references/workers-vpc/api.md",
+        "references/workers-vpc/configuration.md",
+        "references/workers-vpc/gotchas.md",
+        "references/workers-vpc/patterns.md",
+        "references/workers/README.md",
+        "references/workers/api.md",
+        "references/workers/configuration.md",
+        "references/workers/frameworks.md",
+        "references/workers/gotchas.md",
+        "references/workers/patterns.md",
+        "references/workflows/README.md",
+        "references/workflows/api.md",
+        "references/workflows/configuration.md",
+        "references/workflows/gotchas.md",
+        "references/workflows/patterns.md",
+        "references/wrangler/README.md",
+        "references/wrangler/api.md",
+        "references/wrangler/configuration.md",
+        "references/wrangler/gotchas.md",
+        "references/wrangler/patterns.md",
+        "references/zaraz/IMPLEMENTATION_SUMMARY.md",
+        "references/zaraz/README.md",
+        "references/zaraz/api.md",
+        "references/zaraz/configuration.md",
+        "references/zaraz/gotchas.md",
+        "references/zaraz/patterns.md"
+      ],
+      "sourceRoot": "skills/cloudflare"
+    },
+    {
+      "kind": "skill",
+      "id": "cloudflare-email-service",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/cli-and-mcp.md",
+        "references/deliverability.md",
+        "references/rest-api.md",
+        "references/routing.md",
+        "references/sending.md"
+      ],
+      "sourceRoot": "skills/cloudflare-email-service"
+    },
+    {
+      "kind": "skill",
+      "id": "dead-code-cleanup",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/dead-code-cleanup"
+    },
+    {
+      "kind": "skill",
+      "id": "design-review",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/design-review"
+    },
+    {
+      "kind": "skill",
+      "id": "durable-objects",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/rules.md",
+        "references/testing.md",
+        "references/workers.md"
+      ],
+      "sourceRoot": "skills/durable-objects"
+    },
+    {
+      "kind": "skill",
+      "id": "go-concurrency-lifecycle",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/go-concurrency-lifecycle"
+    },
+    {
+      "kind": "skill",
+      "id": "go-contract-design",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/go-contract-design"
+    },
+    {
+      "kind": "skill",
+      "id": "go-state-lifecycle-change",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/go-state-lifecycle-change"
+    },
+    {
+      "kind": "skill",
+      "id": "goal-plan-author",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md",
+        "references/goal-handoff-template.md",
+        "references/master-plan-template.md",
+        "references/section-template.md"
+      ],
+      "sourceRoot": "skills/goal-plan-author"
+    },
+    {
+      "kind": "skill",
+      "id": "nextjs-boundary-change",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/nextjs-boundary-change"
+    },
+    {
+      "kind": "skill",
+      "id": "package-boundary-map",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/package-boundary-map"
+    },
+    {
+      "kind": "skill",
+      "id": "package-boundary-refactor",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/package-boundary-refactor"
+    },
+    {
+      "kind": "skill",
+      "id": "post-implementation-impact-recovery",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/post-implementation-impact-recovery"
+    },
+    {
+      "kind": "skill",
+      "id": "post-implementation-refactor",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/post-implementation-refactor"
+    },
+    {
+      "kind": "skill",
+      "id": "preparatory-refactor",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/preparatory-refactor"
+    },
+    {
+      "kind": "skill",
+      "id": "prisma-data-boundary-change",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/prisma-data-boundary-change"
+    },
+    {
+      "kind": "skill",
+      "id": "repo-risk-audit",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md",
+        "agents/openai.yaml",
+        "references/report-template.md"
+      ],
+      "sourceRoot": "skills/repo-risk-audit"
+    },
+    {
+      "kind": "skill",
+      "id": "rust-tauri-app-engineering",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md",
+        "agents/openai.yaml"
+      ],
+      "sourceRoot": "skills/rust-tauri-app-engineering"
+    },
+    {
+      "kind": "skill",
+      "id": "sandbox-sdk",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/api-quick-ref.md",
+        "references/examples.md"
+      ],
+      "sourceRoot": "skills/sandbox-sdk"
+    },
+    {
+      "kind": "skill",
+      "id": "security-boundary-change",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/security-boundary-change"
+    },
+    {
+      "kind": "skill",
+      "id": "shared-contract-change",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/shared-contract-change"
+    },
+    {
+      "kind": "skill",
+      "id": "strict-diff-review",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/strict-diff-review"
+    },
+    {
+      "kind": "skill",
+      "id": "test-boundary-refactor",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/test-boundary-refactor"
+    },
+    {
+      "kind": "skill",
+      "id": "test-coverage-improvement",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/test-coverage-improvement"
+    },
+    {
+      "kind": "skill",
+      "id": "typescript-contract-design",
+      "origin": "harnessBaseline",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/typescript-contract-design"
+    },
+    {
+      "kind": "skill",
+      "id": "workers-best-practices",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md",
+        "references/review.md",
+        "references/rules.md"
+      ],
+      "sourceRoot": "skills/workers-best-practices"
+    },
+    {
+      "kind": "skill",
+      "id": "wrangler",
+      "origin": "cloudflare",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/wrangler"
+    },
+    {
+      "kind": "role",
+      "id": "harness-qa",
+      "origin": "harnessRelease",
+      "files": [
+        "harness-qa.toml"
+      ],
+      "sourceRoot": "agents"
+    },
+    {
+      "kind": "role",
+      "id": "harness-reviewer",
+      "origin": "harnessRelease",
+      "files": [
+        "harness-reviewer.toml"
+      ],
+      "sourceRoot": "agents"
+    }
+  ]
+}

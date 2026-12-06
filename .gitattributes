@@ -1,0 +1,8 @@
+# Preserve measured inputs, including mixed Windows line endings.
+/agents/** -text whitespace=cr-at-eol
+/distribution/** -text whitespace=cr-at-eol
+/evals/** -text whitespace=cr-at-eol
+/schemas/** -text whitespace=cr-at-eol
+/scripts/** -text whitespace=cr-at-eol
+/templates/** -text whitespace=cr-at-eol
+/tests/** -text whitespace=cr-at-eol

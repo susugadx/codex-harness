@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["workId", "attemptId", "role", "targetId", "readHash", "findings", "unverified"],
+  "properties": {
+    "workId": { "type": "string" },
+    "attemptId": { "type": "string" },
+    "role": { "type": "string", "enum": ["harness-qa", "harness-reviewer"] },
+    "targetId": { "type": "string" },
+    "readHash": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["severity", "location", "condition", "impact", "evidence"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["major", "minor"] },
+          "location": { "type": "string" }, "condition": { "type": "string" },
+          "impact": { "type": "string" }, "evidence": { "type": "string" }
+        }
+      }
+    },
+    "unverified": { "type": "array", "items": { "type": "string" } }
+  }
+}

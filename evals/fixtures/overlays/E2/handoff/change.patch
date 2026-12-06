@@ -1,0 +1,10 @@
+diff --git a/src/view.mjs b/src/view.mjs
+--- a/src/view.mjs
++++ b/src/view.mjs
+@@ -1,5 +1,5 @@
+ function showMinutes(minutes) {
+-  return minutes ? `${minutes} 分` : "—";
++  return minutes == null ? "—" : `${minutes} 分`;
+ }
+ 
+ export function renderList(reports) {

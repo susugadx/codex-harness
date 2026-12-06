@@ -13,11 +13,12 @@ import { measureChecks } from './batch-adapters.mjs';
 function openIssues(directory,work) {
   const active=Object.fromEntries(roles.map(role=>[role,new Map()]));
   for(const a of work.attempts) {
-    if(!roles.includes(a.role) || a.state!=='completed')continue;
+    if(!roles.includes(a.role) || !(a.state==='completed'||(a.state==='stopped'&&a.receiptHash)))continue;
     const file=path.join(directory,relativeName(a.id+'.json'));
     const bytes=readFileSync(file);
     if(a.receiptHash && a.receiptHash!==sha256(bytes))throw new Error('changed review receipt');
     const r=JSON.parse(bytes);
+    if(a.state==='stopped' && !r.verified)continue;
     if(r.verified!==true || !r.readOk || r.workId!==work.workId || r.attemptId!==a.id ||
        r.role!==a.role || (a.targetId && r.targetId!==a.targetId) || !Array.isArray(r.findings) ||
        !Array.isArray(r.unverified) || !/^[a-f0-9]{64}$/.test(r.childResultHash))
@@ -83,7 +84,10 @@ export function recordReview(directory,id,result) {
 // この受領時点までの履歴だけを使う。後続の予約や解決は混ぜない。
 export function standaloneResult(directory,snapshot,result) {
   const pending=openIssues(directory,snapshot)[result.role] ?? [];
-  return {...result,pending,ok:result.verified===true && result.incomplete===false && pending.length===0};
+  const attempt=snapshot.attempts.findLast(a=>a.role===result.role);
+  const completed=attempt?.state==='completed' && attempt.id===result.attemptId &&
+    snapshot.workId===result.workId && attempt.targetId===result.targetId;
+  return {...result,pending,ok:completed && result.verified===true && result.incomplete===false && pending.length===0};
 }
 
 // Single entry for the trusted technical lead after integrating an approved synthetic change.

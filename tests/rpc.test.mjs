@@ -1,6 +1,7 @@
+import { rm } from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openCodex } from '../scripts/lib/codex-rpc.mjs';
@@ -10,7 +11,7 @@ import { preflight } from '../scripts/lib/native-run.mjs';
 function removeFixture(dir) {
   assert.equal(path.dirname(dir),os.tmpdir());
   assert.match(path.basename(dir),/^harness-rpc-(?:lab-)?[A-Za-z0-9]+$/);
-  rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100});
+  return rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150});
 }
 // Node receives "app-server" as a script name when acting as the dummy executable.
 function open(t, ttl, idleMs) {

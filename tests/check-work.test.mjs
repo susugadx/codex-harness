@@ -188,14 +188,33 @@ test('同じ実体の案件名の大小文字だけが変わった場合は保�
   assert.equal((await checkWork(lab,args,services)).ok,true);
   const next={...args,job:'DAILY',attemptId:'two'};
   writeFileSync(path.join(cwd,'src/csv.mjs'),'// integrated');
-  if (process.platform==='win32') {
+  const alternate=path.join(lab.root,'jobs','DAILY');
+  if (existsSync(alternate)) {
     const summary=await checkWork(lab,next,services);
     assert.equal(summary.ok,true);
     assert.equal(summary.workId,'daily');
     assert.ok(summary.roles.every(r=>r.workId==='daily'));
   } else {
-    const alternate=path.join(lab.root,'jobs','DAILY');
     mkdirSync(alternate);
     assert.throws(()=>reserveReviews(path.join(lab.root,'control/.reviews/daily'),{...next,lab,progress:sha256('x')}),/identity/);
   }
+});
+
+test('期限後に受領した単独の試行は成功とせず、確認できた重大所見を残す',async t=>{
+  const {standaloneResult}=await import('../scripts/lib/check-work.mjs');
+  const {lab,services}=await fixture(t);
+  const dir=path.join(lab.root,'control/.reviews/daily');
+  const role='harness-qa',attemptId='late',targetId=sha256('latest');
+  const {work}=reserveReviews(dir,{job:'daily',attemptId,role,progress:targetId,targetId});
+  work.deadline=work.start+60000;
+  t.mock.timers.enable({apis:['Date'],now:work.deadline+1});
+  writeFileSync(path.join(dir,'work.json'),JSON.stringify(work));
+  const result=await services.runRole(lab,{role,attemptId,workId:'daily',targetId});
+  result.findings=[{severity:'major',condition:'repro',location:'src/store.mjs'}];
+  const snapshot=recordReview(dir,attemptId,result);
+  assert.equal(snapshot.attempts[0].state,'stopped');
+  assert.equal(standaloneResult(dir,snapshot,result).ok,false);
+  assert.equal(standaloneResult(dir,snapshot,result).pending.length,1);
+  const clean={...snapshot,attempts:[{...snapshot.attempts[0],receiptHash:undefined}]};
+  assert.equal(standaloneResult(dir,clean,{...result,findings:[]}).ok,false);
 });

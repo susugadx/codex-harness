@@ -100,3 +100,23 @@ test('利用量はthread別の累積値を一度だけ記録し欠測を区別',
   assert.deepEqual(observedUsage(new Map([['parent',{inputTokens:100,totalTokens:120}]]),['parent','child','parent']),
     [{threadId:'parent',counts:{inputTokens:100,totalTokens:120}},{threadId:'child',counts:null}]);
 });
+
+test('担当自身の最新出力にある持ち越し ID と根拠だけを照合する',()=>{
+  const id=sha256('previous');
+  const valid={id,status:'resolved',evidence:'regression checked in src/store.mjs'};
+  const examine=resolutions=>{
+    const event=sample();
+    const message=event.child.turns[0].items.at(-1);
+    message.text=JSON.stringify({...JSON.parse(message.text),resolutions});
+    return observeRole({...event,prior:[{id}]});
+  };
+  for (const wrong of [undefined,[valid,valid],[{...valid,id:sha256('wrong')}],[{...valid,evidence:''}],
+    [{...valid,evidence:'https://example.invalid/'}],[{...valid,status:'ignored'}]]){
+    const rejected=examine(wrong);
+    assert.equal(rejected.verified,false);
+    assert.deepEqual(rejected.resolutions,[]);
+  }
+  assert.deepEqual(examine([valid]).resolutions,[valid]);
+  assert.deepEqual(examine([{...valid,status:'withdrawn'}]).resolutions,[{...valid,status:'withdrawn'}]);
+  assert.deepEqual(examine([]).resolutions,[]);
+});

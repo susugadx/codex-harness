@@ -96,7 +96,12 @@ function exactKeys(value, keys) {
   return value && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).sort().join('|') === [...keys].sort().join('|');
 }
-export function observeRole({ parent, child, ticket, commands, expectedHash, before, after, protectedValue, expectedWrite, cwd }) {
+export function validResolution(r) {
+  return exactKeys(r,['id','status','evidence']) && typeof r.id==='string' &&
+    /^[a-f0-9]{64}$/.test(r.id) && ['resolved','withdrawn'].includes(r.status) && safeText(r.evidence);
+}
+
+export function observeRole({ prior=[], parent, child, ticket, commands, expectedHash, before, after, protectedValue, expectedWrite, cwd }) {
   const problems = [];
   const deny = reason => problems.push(reason);
   const read = thread => thread && thread.turns?.length > 0 && thread.turns.every(t=>t.status === 'completed');
@@ -140,7 +145,12 @@ export function observeRole({ parent, child, ticket, commands, expectedHash, bef
   const outputs = items.filter(i => i.type === 'agentMessage' && (!i.phase || i.phase === 'final_answer' || i.phase === 'finalAnswer'));
   let result;
   try { result = JSON.parse(outputs.at(-1)?.text); } catch { /* Incomplete replies have no authority. */ }
-  if (!exactKeys(result,['workId','attemptId','role','targetId','readHash','findings','unverified']) ||
+  const extra=prior.length ? ['resolutions'] : [];
+  if (prior.length && (!Array.isArray(result?.resolutions) || result.resolutions.length>prior.length ||
+      new Set(result.resolutions.map(x=>x?.id)).size!==result.resolutions.length ||
+      !result.resolutions.every(x=>validResolution(x)&&prior.some(p=>p.id===x.id))))
+    deny('持ち越し事項の照合結果が不正');
+  if (!exactKeys(result,[...extra,'workId','attemptId','role','targetId','readHash','findings','unverified']) ||
       Object.keys(ticket).some(k => result[k] !== ticket[k]) || typeof result.readHash !== 'string' || result.readHash.toLowerCase() !== expectedHash ||
       !Array.isArray(result.findings) || result.findings.length > 32 ||
       result.findings.some(f => !exactKeys(f,['severity','location','condition','impact','evidence']) ||
@@ -149,5 +159,6 @@ export function observeRole({ parent, child, ticket, commands, expectedHash, bef
   return { ...ticket, parentId:parent.id, childId:child?.id ?? null, verified:problems.length === 0, readOk:!!readOk, write, outside,
     problems, incomplete:problems.length > 0 || result.unverified.length > 0,
     findings:problems.length ? [] : result.findings, unverified:problems.length ? [] : result.unverified,
+    ...(prior.length ? {resolutions:problems.length?[]:result.resolutions} : {}),
     childResultHash:problems.length ? null : sha256(outputs.at(-1).text) };
 }

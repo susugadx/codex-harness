@@ -37,7 +37,7 @@ test('共通入口が2担当を起動・回収し1報にまとめる（注入し
   const r=await checkWork(lab,args,services);
   assert.equal(peak,1);
   assert.equal(r.ok,true);assert.equal(r.roles.length,2);assert.equal(r.manualCopies,0);assert.deepEqual(r.improvements,[]);
-  assert.ok(existsSync(path.join(lab.root,'control/test/work/daily/a-report.json')));
+  assert.ok(existsSync(path.join(lab.root,'control/.reviews/daily/a-report.json')));
   await assert.rejects(checkWork(lab,args,services),/attempt already/);
 });
 test('対象の変更が続く限りレビューを継続し、根拠のない再実行は起動前に拒否する',async t=>{
@@ -59,7 +59,7 @@ test('対象の変更が続く限りレビューを継続し、根拠のない�
     assert.equal((await checkWork(lab,{...args,attemptId:'fix'+i},services)).ok,true);
   }
   assert.equal(launched,8);
-  const ledger=JSON.parse(readFileSync(path.join(lab.root,'control/test/work/daily/work.json'),'utf8'));
+  const ledger=JSON.parse(readFileSync(path.join(lab.root,'control/.reviews/daily/work.json'),'utf8'));
   assert.equal(ledger.attempts.length,8);
   assert.equal(ledger.attempts[0].state,'failed');
   assert.equal(new Set(ledger.attempts.map(a=>a.progress)).size,4);
@@ -75,7 +75,7 @@ test('必須入力の範囲漏れと検査後のCSV変更で完了を拒否',asy
 });
 test('単独の役割起動も台帳名・予約名・Windowsデバイス名・既存試行を拒否',async t=>{
   const {lab}=await fixture(t);
-  const dir=path.join(lab.root,'control/test/work/daily');
+  const dir=path.join(lab.root,'control/.reviews/daily');
   const start=attemptId=>reserveReviews(dir,{job:'daily',role:'harness-qa',attemptId,progress:sha256(attemptId)});
   for(const id of ['work','WORK','a-RePoRt','con','LPT1'])assert.throws(()=>start(id),/attempt already|invalid/);
   assert.equal(existsSync(path.join(dir,'work.json')),false);
@@ -89,7 +89,7 @@ test('単独の役割起動も台帳名・予約名・Windowsデバイス名・�
 });
 test('派生試行名と出力先を予約前に確認し、衝突で進捗を消費しない',async t=>{
   const {lab,args,services}=await fixture(t);
-  const dir=path.join(lab.root,'control/test/work/daily');
+  const dir=path.join(lab.root,'control/.reviews/daily');
   mkdirSync(dir,{recursive:true});
   writeFileSync(path.join(dir,'A-REPORT.json'),'existing');
   await assert.rejects(checkWork(lab,args,services),/attempt already/);
@@ -100,7 +100,7 @@ test('派生試行名と出力先を予約前に確認し、衝突で進捗を�
 });
 test('保存中の衝突時も両役を回収し、上書きせず失敗を台帳に残す',async t=>{
   const {lab,args,services}=await fixture(t);
-  const dir=path.join(lab.root,'control/test/work/daily');
+  const dir=path.join(lab.root,'control/.reviews/daily');
   const run=services.runRole;
   services.runRole=async(lab,r)=>{
     if(r.role==='harness-qa')writeFileSync(path.join(dir,r.attemptId+'.json'),'existing');
@@ -122,4 +122,43 @@ test('Gitに触る前にリンクを拒否、余分な書き込み先・未回�
   assert.equal(verifyWriteRoots({...policy,excludeTmpdirEnvVar:false},cwd),false);
   writeFileSync(path.join(lab.root,'control/cleanup-blocked.json'),'{}');
   assert.throws(()=>jobRoot(lab,cwd),/cleanup/);
+});
+
+test('認定runの変更で進行中の予約や同じ条件の反復を回避できない',async t=>{
+  const {lab,args,services,cwd}=await fixture(t);
+  const next={...args,runId:'other',attemptId:'b'};
+  const measure=services.measureChecks;
+  services.measureChecks=async(...params)=>{
+    await assert.rejects(checkWork(lab,next,{...services,measureChecks:measure}),/parallel|running/);
+    return measure(...params);
+  };
+  assert.equal((await checkWork(lab,args,services)).ok,true);
+  services.measureChecks=measure;
+  await assert.rejects(checkWork(lab,next,services),/progress/);
+  writeFileSync(path.join(cwd,'src/csv.mjs'),'// integrated');
+  assert.equal((await checkWork(lab,next,services)).ok,true);
+});
+
+test('過去の重大所見と未検証は別runの無関係な差分や別の担当の回答で消えない',async t=>{
+  const {lab,args,services,cwd}=await fixture(t);
+  const run=services.runRole;
+  services.runRole=async(lab,q)=>{
+    const r=await run(lab,q);
+    if(q.role==='harness-reviewer')r.findings=[{severity:'major',location:'src/store.mjs',condition:'zero',impact:'loss',evidence:'read store'}];
+    else {r.unverified=['CSV continuity'];r.incomplete=true;}
+    return r;
+  };
+  assert.equal((await checkWork(lab,args,services)).ok,false);
+  const retry=async id=>{
+    writeFileSync(path.join(cwd,'src/csv.mjs'),'// unrelated '+id);
+    return checkWork(lab,{...args,runId:'other',attemptId:id},services);
+  };
+  services.runRole=run;
+  const missed=await retry('second');
+  assert.equal(missed.ok,false);
+  assert.equal(missed.problems.filter(x=>x.includes('持ち越し')).length,2);
+  services.runRole=async(lab,q)=>({...await run(lab,q),resolutions:[{id:sha256('unrelated'),evidence:'other'}]});
+  assert.equal((await retry('third')).ok,false);
+  services.runRole=async(lab,q)=>({...await run(lab,q),resolutions:q.prior.map(({id})=>({id,evidence:'src/store.mjs and CSV tested with zero',status:'resolved'}))});
+  assert.equal((await retry('fourth')).ok,true);
 });

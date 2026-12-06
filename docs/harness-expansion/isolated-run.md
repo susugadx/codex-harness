@@ -227,7 +227,7 @@ E4では4件を別々の作業先で実行する。CLIで照合できる明示�
 
 Assessment は同じ実行の両版に届いた人の採点票を取り込み、元の10試行から比較件数と技術判定を再計算する。表示された `summaryFile` は `control/<run>/eval/summary-assessed-<digest>.json` のファイル名。`summary.json` と各試行の試行履歴は初回観測を保持する。両票が後から揃えば同じコマンドで新しい追補を作れる。同じ入力の再読込は同じ結果を返し、モデル実行枠を使わない。4件それぞれについて、実選択を観測できた場合はその判定、欠測の場合は照合済みの Skill 読取りを採用する。実行時に編集0件を確認できなかった場合や、成果物の必要な採点が欠けた場合は未観測が残る。
 
-- 生のCLI出力を共有する必要はない。Bの設定・外側の観測は `$lab/control/<run>/B*.json`、Cの結果は `$lab/control/<run>/eval/summary.json`、Checkの一括報告は `$lab/control/<run>/work/<job>/<attempt>-report.json` に残る。各スレッドで得られた利用量と欠測を区別する。
+- 生のCLI出力を共有する必要はない。Bの設定・外側の観測は `$lab/control/<run>/B*.json`、Cの結果は `$lab/control/<run>/eval/summary.json`、Checkの一括報告は `$lab/control/.reviews/<小文字のjob>/<attempt>-report.json` に残る。単独の QA / Review も同じ台帳を使う。旧形式の `$lab/control/<run>/work/<job>` が一つなら引き継ぎ、複数なら停止する。各スレッドで得られた利用量と欠測を区別する。
 - Bは4構成、Cは現行・候補の各5ケース、同時最大2枠。各試行は事前に予約し、成功と失敗の両方を残す。Cは各段階に共通のハング監視を設け、一時障害が繰り返された場合は前回より先に進んだときだけ自動再試行する。失敗・未回収・未検証を合格に使わない。
 - `*.started.json` だけが残った場合、先にプロセス・子・消費済み枠・対象を確認する。`control/cleanup-blocked.json` が生じた場合は後続ジョブを封鎖する。試験機の再起動等で子の終了を外側から確認し、元の証跡を保存したまま、承認範囲内で原因と対策を記録して新しい照合を行う。明示的な上限や未回収状態は別IDで解除しない。
 - スレッド記録、Skill発見、Windowsの拒否理由を得られない版では、その項目を未検証として返す。CIが扱うのはモデル不要の試験だけである。[Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox) ・ [認証と資格情報の保存](https://learn.chatgpt.com/docs/auth)

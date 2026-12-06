@@ -1,3 +1,4 @@
+import { reviewDirectory } from './review-directory.mjs';
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { code, json, loadLab, matrix, prepareLab, saveNew } from './lab.mjs';
@@ -63,8 +64,7 @@ async function main() {
   }
   requireCleanup(lab);
   if (['SandboxRead','Preflight','Probe','Matrix'].includes(mode)) {
-    const reading = sandboxRead(lab.executable, {parentDirectory:path.join(lab.root,'jobs')});
-    if (reading.cleanupUnconfirmed) blockCleanup(lab);
+    const reading = sandboxRead(lab.executable, {parentDirectory:path.join(lab.root,'jobs'),onCleanupUnconfirmed:()=>blockCleanup(lab)});
     if (mode === 'SandboxRead' || !reading.ok) return reading;
   }
   if (mode === 'Preflight') return preflight(lab);
@@ -99,13 +99,13 @@ async function main() {
   const [job,...scope]=rest;
   if (!code(job) || !scope.length) throw new Error('job and explicit scope required');
   const cwd=jobRoot(lab,path.join(root,'jobs',job)), role=mode === 'QA' ? 'harness-qa' : 'harness-reviewer';
-  const dir=control(runId,'work',job);
+  const dir=reviewDirectory(lab,runId,job);
   const targetId=targetIdentity(cwd,scope).targetId;
   const {reserveReviews,recordReview}=await import('./check-work.mjs');
-  const {work}=reserveReviews(dir,{job,attemptId,role,targetId,progress:reviewProgress(lab,targetId)});
+  const {work,prior}=reserveReviews(dir,{job,attemptId,role,targetId,progress:reviewProgress(lab,targetId)});
   let result;
   try {
-    result=await runRole(lab,{cwd,workId:job,attemptId,role,scope,targetId,...roleWatchdog(work)});
+    result=await runRole(lab,{cwd,workId:job,attemptId,role,scope,targetId,prior:prior[role],...roleWatchdog(work)});
   } catch(e) { result={verified:false,problems:[safeError(e)],usage:e.usage??null}; }
   recordReview(dir,attemptId,result);
   return {...result,ok:result.verified && !result.incomplete};

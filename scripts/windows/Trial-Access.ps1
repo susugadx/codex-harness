@@ -61,3 +61,13 @@ function Grant-TrialAccess([IO.DirectoryInfo]$Folder,[Security.Principal.Securit
     $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Runner,'Write','Allow'))
     [IO.FileSystemAclExtensions]::SetAccessControl($slot,$fileAcl)
 }
+
+function Assert-ResumeTools([string]$PriorSource, [string]$CurrentSource) {
+    foreach ($name in 'target.mjs','target-cli.mjs') {
+        $old = Get-FileHash -LiteralPath (Join-Path $PriorSource "scripts/lib/$name") -ErrorAction Stop
+        $new = Get-FileHash -LiteralPath (Join-Path $CurrentSource "scripts/lib/$name") -ErrorAction Stop
+        if ($old.Hash -cne $new.Hash) {
+            throw '対象識別ツールが変更されています。既存の隔離環境を保持し、再認定するまでモデル試験を再開できません。'
+        }
+    }
+}

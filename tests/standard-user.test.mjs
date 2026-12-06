@@ -266,3 +266,20 @@ test('Windows の Users の読み取りと条件付き実行だけでは、別�
     timeout:15000,windowsHide:true,encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
 });
+
+test('再開版を配置する前に旧環境の両ツールとの不一致を検出する',t=>{
+  const dir=temporary(t);
+  const lib=path.join(dir,'scripts/lib');
+  mkdirSync(lib,{recursive:true});
+  const files=['target.mjs','target-cli.mjs'];
+  const verify=()=>spawnSync('pwsh',['-NoProfile','-NonInteractive','-Command',
+    '$ErrorActionPreference="Stop"; . ./scripts/windows/Trial-Access.ps1; Assert-ResumeTools $env:OLD_SOURCE $PWD.Path'],
+    {cwd:source,encoding:'utf8',env:{...process.env,OLD_SOURCE:dir},timeout:20000,windowsHide:true});
+  for(const file of files) copyFileSync(path.join(source,'scripts/lib',file),path.join(lib,file));
+  assert.equal(verify().status,0);
+  for(const file of files) {
+    writeFileSync(path.join(lib,file),'old');
+    assert.equal(verify().status,1);
+    copyFileSync(path.join(source,'scripts/lib',file),path.join(lib,file));
+  }
+});

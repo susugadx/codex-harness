@@ -21,6 +21,7 @@ foreach ($k in 'cli','node','pwsh','git') {
 }
 Push-Location "$PSScriptRoot\..\.."
 try {
+    if (!$InspectEval) { Assert-ResumeTools "$base\source" $PWD.Path }
     $previous=& $q.node .\scripts\windows\collect-formal.mjs | ConvertFrom-Json
     if ($LASTEXITCODE -or $previous.diagnostic.reason -cne 'history-32600' -or $previous.diagnostic.cleanupBlocked -or
         $previous.diagnostic.laterStarted -or $previous.diagnostic.evalStarted) {throw '元の停止記録が不一致です。'}

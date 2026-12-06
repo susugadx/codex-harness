@@ -1,6 +1,12 @@
 # codex-harness
 
+> **厳密版の検証記録。実モデル評価は未合格で、main への統合対象外です。**
+> B の権限確認と C の品質評価は別判定です。端末限定の証跡と内部資料は出典名だけを残し、生ログ・資格情報は収録しません。
+> r14 の照合値は当時の Windows 配布物の記録です。新規の試験資材は Git で改行変換せず、既存原本は当時の Windows checkout（CRLF）に依存します。修正後は Plan で再計算し、過去の認定は引き継ぎません。
+
 複数の開発プロジェクトや技術調査などで使う Codex の作業ルール、Skills、レビュー手順を管理する。
+
+隔離した初期版の検証には [開発手順](AGENTS.md) を使う。配布・復元、QA・独立レビュー、E1〜E5の実測範囲と残る判断は [A〜Cの結果](docs/harness-expansion/implementation-results.md)、専用Windows環境での再開は [隔離試験の手順](docs/harness-expansion/isolated-run.md) にまとめた。
 
 ## 管理範囲
 

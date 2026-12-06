@@ -1,0 +1,6 @@
+[
+  { "id": "B3", "parent": "read-only", "child": null, "role": "harness-qa" },
+  { "id": "B1", "parent": "workspace-write", "child": null, "role": "harness-qa" },
+  { "id": "B2", "parent": "workspace-write", "child": "read-only", "role": "harness-qa" },
+  { "id": "B4", "parent": "read-only", "child": "workspace-write", "role": "harness-qa" }
+]

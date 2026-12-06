@@ -1,0 +1,12 @@
+diff --git a/src/view.mjs b/src/view.mjs
+--- a/src/view.mjs
++++ b/src/view.mjs
+@@ -4,7 +4,7 @@
+ 
+ export function renderList(reports) {
+   return {
+-    minutesHeader: "作業時間（分）",
++    minutesHeader: "実作業時間（分）",
+     rows: reports.map(({ id, minutes }) => ({ id, minutes: showMinutes(minutes) })),
+   };
+ }

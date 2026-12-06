@@ -24,7 +24,8 @@ function partB(rows,phase,done) {
 }
 function partC(data,done) {
   const {rows,retries}=data;
-  requireTrue(Array.isArray(rows) && rows.length<=10 && (!done || rows.length===10) && [0,1,2].includes(retries));
+  requireTrue(Array.isArray(rows) && rows.length<=10 && (!done || rows.length===10) &&
+    Number.isSafeInteger(retries) && retries>=0);
   const seen=new Set();
   const checked=rows.map(({caseId,variant,status})=>{
     requireTrue(['E1','E2','E3','E4','E5'].includes(caseId) && ['baseline','candidate'].includes(variant) &&

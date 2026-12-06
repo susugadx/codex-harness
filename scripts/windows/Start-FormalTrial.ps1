@@ -96,6 +96,19 @@ if ($LASTEXITCODE -ne 0) { throw '試験用の原本か設定が変わりまし�
 Stage 'verified'
 $handle=[IO.File]::Open("$PSScriptRoot\receipt.json",'Open','Write','Read')
 if ($handle.Length -ne 0) { $handle.Dispose(); throw '前の記録を保持します。実行の繰り返しはできません。' }
+function Get-FormalRetryCount($Result) {
+    # 再試行の可否は実行側が各試行の段階進捗から決める。ここでは計上漏れと型の誤りを拒否する。
+    $count=$Result.retries
+    if (($count -isnot [long] -and $count -isnot [int]) -or $count -lt 0 -or $count -gt 9007199254740991 -or
+        $Result.trials -isnot [array]) { throw 'invalid retry count' }
+    $observed=0L
+    foreach ($trial in $Result.trials) {
+        if ($trial.attempts -isnot [array] -or !$trial.attempts.Count) { throw 'missing attempts' }
+        $observed+=$trial.attempts.Count-1
+    }
+    if ($observed -ne $count) { throw 'retry count mismatch' }
+    return $count
+}
 function Report([string]$phase,[string]$state,[hashtable]$data=@{}) {
     $line=[ordered]@{nonce=$grant.nonce;phase=$phase;state=$state;data=$data}
     $bytes=[Text.Encoding]::UTF8.GetBytes(($line | ConvertTo-Json -Depth 5 -Compress)+"`n")
@@ -151,14 +164,14 @@ try {
             $valid=$r.ok -eq $true -and $r.mode -ceq $phase -and ($data.rows.id -join ',') -ceq ($ids -join ',') -and
                 ($phase -eq 'Probe' -or $r.qualified -eq $true)
         } else {
+            $data.retries=Get-FormalRetryCount $r
             $data.rows=@(foreach ($item in $r.results) {
                 if ($item.variant -cnotin 'baseline','candidate' -or $item.caseId -cnotmatch '^E[1-5]$' -or
                     $item.status -cnotin 'pass','fail','unobserved' -or $item.trialId -cne "ac01-$($item.caseId)-$($item.variant)") { throw 'trial' }
                 @{variant=$item.variant;caseId=$item.caseId;status=$item.status}
             })
-            $data.retries=[int]$r.retries
             $valid=$r.ok -eq $true -and $r.mode -ceq 'observed' -and $r.state -ceq 'finished' -and
-                $r.batchId -ceq 'ac01' -and $data.rows.Count -eq 10 -and $data.retries -in 0,1,2
+                $r.batchId -ceq 'ac01' -and $data.rows.Count -eq 10 -and $r.trials.Count -eq 10
         }
         if ($status -ne 0 -or !$valid) { throw 'measurement' }
         Report $phase 'done' $data

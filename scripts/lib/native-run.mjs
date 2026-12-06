@@ -148,7 +148,14 @@ export function blockCleanup(lab) {
 function persistBlock(lab,reason) {
   const receipt=path.join(lab.root,'control/cleanup-blocked.json');
   try { writeFileSync(receipt,JSON.stringify({reason,time:new Date().toISOString()}),{flag:'wx',flush:true}); }
-  catch (e) { if (e.code !== 'EEXIST') throw e; }
+  catch (e) {
+    if(e.code!=='EEXIST') throw e;
+    // 先に隔離停止票があっても、プロセス回収の失敗を消さない。
+    if(reason==='cleanup-unconfirmed') {
+      try { writeFileSync(path.join(lab.root,'control/cleanup-unconfirmed.json'),JSON.stringify({reason,time:new Date().toISOString()}),{flag:'wx',flush:true}); }
+      catch(extra) { if(extra.code!=='EEXIST') throw extra; }
+    }
+  }
 }
 export function verifyWriteRoots(policy,cwd) {
   if (policy.type!=='workspaceWrite') return policy.type==='readOnly';
@@ -231,12 +238,20 @@ export async function runNativeTurn(lab, { cwd,prompt,sandbox='read-only',role,r
     e.usage = observedUsage(client.usage,[...client.usage.keys(),...(parentId ? [parentId] : []),...ids]);
     throw e;
   } finally {
-    try { if(client) await reap(client,lab); }
-    finally { restoreRoles(); }
-    if(breach) throw Object.assign(isolationError(),{
-      usage:observedUsage(client.usage,[...client.usage.keys(),...(parentId ? [parentId] : []),...ids])
-    });
+    await finishNativeTurn(client,lab,restoreRoles,()=>breach,[...(parentId ? [parentId] : []),...ids]);
   }
+}
+
+// close が残りの通知を受け取るので、逸脱の有無と最終利用量は回収後に確定する。
+export async function finishNativeTurn(client,lab,restoreRoles,hasBreach,ids) {
+  let cleanupError,restoreError;
+  try { if(client) await reap(client,lab); } catch(e) { cleanupError=e; }
+  try { restoreRoles(); } catch(e) { restoreError=e; }
+  if(hasBreach()) throw Object.assign(isolationError(),{
+    cleanupUnconfirmed:!!cleanupError, restoreFailed:!!restoreError,
+    usage:observedUsage(client.usage,[...client.usage.keys(),...ids])
+  });
+  if(cleanupError || restoreError) throw cleanupError ?? restoreError;
 }
 
 function firstFile(cwd,scope) {

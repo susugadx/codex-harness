@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openCodex } from '../scripts/lib/codex-rpc.mjs';
-import { preflight } from '../scripts/lib/native-run.mjs';
+import { preflight, blockIsolation, finishNativeTurn } from '../scripts/lib/native-run.mjs';
 
 // 親の先行終了を模擬した子が短時間 cwd を保持する。Windows が解放した後に片付ける。
 function removeFixture(dir) {
@@ -14,7 +14,7 @@ function removeFixture(dir) {
   return rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150});
 }
 // Node receives "app-server" as a script name when acting as the dummy executable.
-function open(t, ttl, idleMs) {
+function open(t, ttl, idleMs, inspectItem) {
   const cwd=mkdtempSync(path.join(os.tmpdir(),'harness-rpc-'));
   t.after(()=>removeFixture(cwd));
   writeFileSync(path.join(cwd,'app-server'),[
@@ -22,6 +22,7 @@ function open(t, ttl, idleMs) {
     "const send=v=>process.stdout.write(JSON.stringify(v)+'\\n');",
     "line.on('line',s=>{const m=JSON.parse(s);",
     "if(m.method==='initialize')send({id:m.id,result:{}});",
+    "if(m.method==='batch')process.stdout.write(m.params.map(v=>JSON.stringify(v)).join('\\n')+'\\n');",
     "if(m.method==='emit'){for(const row of m.params)send(row);send({id:m.id,result:{}});}",
     "if(m.method==='pid')send({id:m.id,result:process.pid});",
     "if(m.method==='early'){const c=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{}, 2300)'],{stdio:'ignore',cwd:require('node:os').tmpdir()});c.unref();send({id:m.id,result:c.pid});setTimeout(()=>process.exit(0),40);}",
@@ -31,7 +32,7 @@ function open(t, ttl, idleMs) {
     "send({method:'turn/completed',params:{threadId:'x',turn:{id:'a',status:'completed'}}});}",
     "if(m.method==='bad')process.stdout.write('non-json\\n');});"
   ].join('\n'));
-  return openCodex({executable:process.execPath,cwd,env:process.env,config:[],deadline:ttl===null?null:Date.now()+ttl,idleMs});
+  return openCodex({executable:process.execPath,cwd,env:process.env,config:[],inspectItem,deadline:ttl===null?null:Date.now()+ttl,idleMs});
 }
 test('進捗だけが無応答監視を更新し、雑音や重複は延ばさず、明示期限を超えない',async t=>{
   const idle=30*60000;
@@ -127,4 +128,36 @@ test('不正フレームと期限切れでプロセス停止・回収を行う�
       assert.equal(process.platform,'linux');assert.match(readFileSync('/proc/'+descendant+'/stat','utf8'),/\) Z /);
     } catch(e) { if (e.code!=='ESRCH' && e.code!=='ENOENT') throw e; }
   }
+});
+
+test('封鎖と同じ受信バッファにある利用量は残し後続操作には応答しない',async t=>{
+  const rpc=open(t,8000,undefined,()=>{throw Object.assign(new Error('breach'),{isolationBreach:true});});
+  try {
+    await rpc.initialize();
+    await assert.rejects(rpc.call('batch',[
+      {method:'item/completed',params:{item:{type:'agentMessage',text:'marker'}}},
+      {method:'thread/tokenUsage/updated',params:{threadId:'child',tokenUsage:{total:{totalTokens:8}}}},
+      {method:'turn/completed',params:{threadId:'child',turn:{id:'t',status:'completed'}}}
+    ]),{isolationBreach:true});
+    await assert.rejects(rpc.waitTurn('child','t'),{isolationBreach:true});
+  } finally { await rpc.close(); }
+  assert.equal(rpc.usage.get('child')?.totalTokens,8);
+});
+test('終了中の隔離逸脱と回収失敗を両方伝え、封鎖と利用量を維持する',async t=>{
+  const root=mkdtempSync(path.join(os.tmpdir(),'harness-rpc-lab-'));
+  t.after(()=>removeFixture(root));
+  mkdirSync(path.join(root,'control'));
+  const lab={root};
+  let breach=false,restored=false;
+  const client={usage:new Map(),async close(){
+    breach=true;
+    blockIsolation(lab);
+    this.usage.set('child',{totalTokens:9});
+    throw new Error('cleanup');
+  }};
+  await assert.rejects(finishNativeTurn(client,lab,()=>{restored=true;},()=>breach,['child']),e=>
+    e.isolationBreach===true && e.cleanupUnconfirmed===true && e.usage[0].counts.totalTokens===9);
+  assert.equal(restored,true);
+  assert.equal(JSON.parse(readFileSync(path.join(root,'control/cleanup-unconfirmed.json'))).reason,'cleanup-unconfirmed');
+  await assert.rejects(preflight(lab),{isolationBreach:true});
 });

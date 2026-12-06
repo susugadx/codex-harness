@@ -90,6 +90,11 @@ export function openCodex({ executable, cwd, env, config, deadline, idleMs, insp
       try { inspectItem(msg.params.item); }
       catch (error) { fail(error); kill(); return; }
     }
+    // 停止は待たせない。既に届いた累積利用量は終了処理が終わるまで回収する。
+    if (msg.method==='thread/tokenUsage/updated' && msg.id===undefined) {
+      if (typeof msg.params?.threadId !== 'string') { fail('invalid CLI frame'); kill(); return; }
+      usage.set(msg.params.threadId, msg.params.tokenUsage?.total);
+    }
     if (failure) return;
     const now = Date.now();
     if (now >= stopAt) { expire(); return; }
@@ -112,9 +117,6 @@ export function openCodex({ executable, cwd, env, config, deadline, idleMs, insp
       pending.delete(msg.id);
       if (msg.error) p.reject(new Error(p.method + ' rejected (' + msg.error.code + ')'));
       else p.resolve(msg.result);
-    } else if (msg.method === 'thread/tokenUsage/updated') {
-      if (typeof msg.params?.threadId !== 'string') { fail('invalid CLI frame'); kill(); return; }
-      usage.set(msg.params.threadId, msg.params.tokenUsage?.total);
     } else if (msg.method === 'turn/completed') {
       if (typeof msg.params?.threadId !== 'string' || typeof msg.params.turn?.id !== 'string') {
         fail('invalid CLI frame'); kill(); return;

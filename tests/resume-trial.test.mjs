@@ -20,6 +20,19 @@ test('比較の補足は採点項目、観測の有無、定義済みの停止�
     details:rows,metrics:rows.map(()=>[{ms:1,missing:0,tokens:1,state:'finished'}]),retries:0,
     comparison:Object.fromEntries(['baseline','candidate'].map(v=>[v,{comparisonCheckCount:27,comparisonChecks:{pass:0,fail:0,unobserved:27}}]))};
   assert.equal(evaluation(result,false).metrics.length,10);
+  const complete=structuredClone(result);
+  for(const row of complete.rows)row.status='pass';
+  for(const row of complete.details)for(const check of row.checks)check.status='pass';
+  for(const variant of Object.values(complete.comparison))variant.comparisonChecks={pass:27,fail:0,unobserved:0};
+  assert.equal(evaluation(complete,true).rows.length,10);
+  const legacy=structuredClone(complete);
+  delete legacy.details;
+  assert.throws(()=>evaluation(legacy,true));
+  legacy.comparison.candidate.comparisonChecks={pass:0,fail:27,unobserved:0};
+  assert.throws(()=>evaluation(legacy,true));
+  assert.equal(evaluation(legacy,false).detailsVerified,false);
+  complete.comparison.candidate.comparisonChecks=legacy.comparison.candidate.comparisonChecks;
+  assert.throws(()=>evaluation(complete,true));
   for(const mutate of [x=>x.rows.reverse(),x=>x.metrics.pop(),x=>x.retries++,x=>x.rows[0].status='pass',
     x=>x.details[0].checks[0].status='pass',x=>x.comparison.baseline.comparisonCheckCount=0]){
     const x=structuredClone(result);mutate(x);assert.throws(()=>evaluation(x,false));

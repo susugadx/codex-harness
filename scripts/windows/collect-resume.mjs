@@ -31,7 +31,8 @@ function probe(row,i) {
 export function evaluation(data,done){
   check(integer(data.retries)&&data.rows.length===10&&Array.isArray(data.metrics)&&data.metrics.length<=10);
   const details=data.details===undefined?null:safeDetails(data.details);
-  check(!details||details.length===data.metrics.length);
+  // 旧形式の停止記録は診断専用。明細との照合なしに完了を認めない。
+  check(details ? details.length===data.metrics.length : !done);
   const totals={baseline:{pass:0,fail:0,unobserved:0},candidate:{pass:0,fail:0,unobserved:0}};
   const rows=data.rows.map(({caseId,variant,status},i)=>{
     check(caseId==='E'+(1+Math.floor(i/2))&&variant===(i%2?'candidate':'baseline')&&
@@ -63,7 +64,7 @@ export function evaluation(data,done){
     if(details)check(pass===totals[v].pass&&fail===totals[v].fail&&unobserved===totals[v].unobserved);
     comparison[v]={pass,fail,unobserved};
   }
-  return {rows,metrics,comparison,retries:data.retries};
+  return {rows,metrics,comparison,retries:data.retries,detailsVerified:details!==null};
 }
 export function parseResume(body,nonce) {
   check(typeof nonce==='string'&&/^[a-f0-9]{32}$/.test(nonce)&&Buffer.byteLength(body)<=32768);

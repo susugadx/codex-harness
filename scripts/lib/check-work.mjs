@@ -1,34 +1,61 @@
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
-import { code,saveNew,source } from './lab.mjs';
+import { readFileSync,readdirSync } from 'node:fs';
+import { code,roles,saveNew,source } from './lab.mjs';
 import { runRole,jobRoot } from './native-run.mjs';
 import { snapshotEvalWorkspace } from './eval-cases.mjs';
-import { targetIdentity } from './target.mjs';
+import { relativeName,targetIdentity } from './target.mjs';
 import { newWork,reserve,settle,finish,retrospective,updateLedger,operationDeadline,reviewProgress,roleWatchdog } from './work.mjs';
 import { measureChecks } from './batch-adapters.mjs';
 
+// 単独起動と Check は同じ台帳・保存先を共有する。予約と同じロック内で照合する。
+export function reserveReviews(directory,{job,attemptId,caseId,role,progress}) {
+  const names=role?[role]:roles;
+  const ids=names.map(name=>role?attemptId:attemptId+'-'+name);
+  if (!code(attemptId)||!ids.every(code)||(role&&(!roles.includes(role)||/-report$/i.test(attemptId))))
+    throw new Error('invalid review attempt');
+  const outputs=role?ids:[...ids,attemptId+'-report'];
+  const work=updateLedger(directory,old=>{
+    const w=old??newWork(job);
+    const taken=new Set(['work.json',...readdirSync(directory),...w.attempts.map(a=>a.id+'.json')].map(s=>s.toLowerCase()));
+    if (outputs.some(id=>taken.has(relativeName(id+'.json').toLowerCase()))) throw new Error('attempt already used');
+    if (caseId) {
+      if (w.caseId && w.caseId!==caseId) throw new Error('case changed within one budget');
+      w.caseId=caseId;
+    }
+    for (const [i,name] of names.entries())
+      reserve(w,{id:ids[i],role:name,progress,kind:w.attempts.some(a=>a.role===name)?'fix':'initial'});
+    return w;
+  });
+  return {work,ids};
+}
+
+export function recordReview(directory,id,result) {
+  if(!code(id))throw new Error('invalid review attempt');
+  const file=path.join(directory,relativeName(id+'.json'));
+  let failure;
+  updateLedger(directory,w=>{
+    if(!w?.attempts.some(a=>a.id===id&&a.state==='running'&&roles.includes(a.role)))
+      throw new Error('unknown or settled review attempt');
+    try { saveNew(file,result); } catch(e) { failure=e; }
+    settle(w,id,!failure&&result?.verified?'completed':'failed');
+    return w;
+  });
+  if(failure)throw failure;
+}
+
 // Single entry for the trusted technical lead after integrating an approved synthetic change.
 export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services={measureChecks,runRole}) {
-  if (!code(job) || !code(attemptId) || !['E1','E2','E3'].includes(caseId) || !scope.length) throw new Error('invalid fixture or scope');
+  if (!code(runId) || !code(job) || !code(attemptId) || !['E1','E2','E3'].includes(caseId) || !scope.length) throw new Error('invalid fixture or scope');
   const cwd=jobRoot(lab,path.join(lab.root,'jobs',job)), directory=path.join(lab.root,'control',runId,'work',job);
   const initial=await snapshotEvalWorkspace(cwd);
   if (initial.source!=='observed' || initial.files.some(f=>['link','unsupported'].includes(f.kind)) ||
       initial.files.filter(f=>f.kind==='file' && /^(?:src|test)\//.test(f.path)).some(f=>!scope.some(p=>f.path===p||f.path.startsWith(p+'/'))))
     throw new Error('explicit scope must cover fixture inputs and tests');
   const {targetId}=targetIdentity(cwd,scope);
-  const roleNames=['harness-qa','harness-reviewer'];
-  const ids=roleNames.map(role=>attemptId+'-'+role);
-  const work=updateLedger(directory,old=>{
-    const w=old??newWork(job);
-    if (w.caseId && w.caseId!==caseId) throw new Error('case changed within one budget');
-    w.caseId=caseId;
-    const progress=reviewProgress(lab,targetId);
-    for (const [i,role] of roleNames.entries()) reserve(w,{id:ids[i],role,progress,kind:w.attempts.some(a=>a.role===role)?'fix':'initial'});
-    return w;
-  });
   const tests=[],outstanding=[],evidence=[];
   const requests=JSON.parse(readFileSync(path.join(source,'evals/cases/requests.json'),'utf8'));
   const requirements=requests[caseId][0].prompt;
+  const {work,ids}=reserveReviews(directory,{job,attemptId,caseId,progress:reviewProgress(lab,targetId)});
   try {
     const result=await services.measureChecks(lab,{prepared:{workspace:cwd,trial:{trialId:job,caseId,variant:'candidate'}},phase:'after',deadline:operationDeadline(work)});
     const expected=JSON.parse(readFileSync(path.join(source,'evals/cases/rubrics.json'),'utf8'))[caseId].phases.after;
@@ -36,7 +63,7 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
       Object.entries(expected).every(([k,v])=>result.outcomes?.[k]===v);
     tests.push({name:caseId,source:complete?'process':'unobserved',targetId,exit:result.exitCode??null,count:complete?Object.keys(expected).length:0});
   } catch { outstanding.push('正規テストの実行証拠が不足'); }
-  await Promise.all(roleNames.map(async(role,i)=>{
+  const collected=await Promise.allSettled(roles.map(async(role,i)=>{
     let r;
     try {
       r=await services.runRole(lab,{cwd,role,workId:job,attemptId:ids[i],targetId,scope,...roleWatchdog(work),
@@ -44,10 +71,11 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
     } catch(e) {
       r={workId:job,attemptId:ids[i],role,targetId,verified:false,problems:['担当の実行または回収失敗'],usage:e.usage??null};
     }
-    saveNew(path.join(directory,ids[i]+'.json'),r);
-    updateLedger(directory,w=>{settle(w,ids[i],r.verified?'completed':'failed');return w;});
+    recordReview(directory,ids[i],r);
     evidence.push(r);
   }));
+  const failed=collected.find(r=>r.status==='rejected');
+  if(failed)throw failed.reason;
   let latest;
   try { latest=targetIdentity(cwd,scope).targetId; } catch { outstanding.push('統合後の対象を再計算できない'); }
   if ((await snapshotEvalWorkspace(cwd)).digest!==initial.digest) outstanding.push('テストに使った作業ツリーが変更された');

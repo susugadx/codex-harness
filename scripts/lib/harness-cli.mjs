@@ -4,7 +4,7 @@ import { code, json, loadLab, matrix, prepareLab, saveNew } from './lab.mjs';
 import { blockCleanup, initializeGit, preflight, runRole, jobRoot, requireCleanup } from './native-run.mjs';
 import { sandboxRead } from './sandbox-read.mjs';
 import { sha256,targetIdentity } from './target.mjs';
-import { newWork,reserve,settle,updateLedger,reviewProgress,roleWatchdog } from './work.mjs';
+import { newWork,updateLedger,reviewProgress,roleWatchdog } from './work.mjs';
 
 const [mode,root,sid,executable,runId,attemptId,...rest] = process.argv.slice(2);
 const print = value => console.log(JSON.stringify(value,null,2));
@@ -101,17 +101,13 @@ async function main() {
   const cwd=jobRoot(lab,path.join(root,'jobs',job)), role=mode === 'QA' ? 'harness-qa' : 'harness-reviewer';
   const dir=control(runId,'work',job);
   const targetId=targetIdentity(cwd,scope).targetId;
-  const work=updateLedger(dir,old=>{
-    const w=old??newWork(job);
-    reserve(w,{id:attemptId,role,progress:reviewProgress(lab,targetId),kind:w.attempts.some(a=>a.role===role)?'fix':'initial'});
-    return w;
-  });
+  const {reserveReviews,recordReview}=await import('./check-work.mjs');
+  const {work}=reserveReviews(dir,{job,attemptId,role,progress:reviewProgress(lab,targetId)});
   let result;
   try {
     result=await runRole(lab,{cwd,workId:job,attemptId,role,scope,targetId,...roleWatchdog(work)});
   } catch(e) { result={verified:false,problems:[safeError(e)],usage:e.usage??null}; }
-  saveNew(path.join(dir,attemptId+'.json'),result);
-  updateLedger(dir,w=>{settle(w,attemptId,result.verified?'completed':'failed');return w;});
+  recordReview(dir,attemptId,result);
   return {...result,ok:result.verified && !result.incomplete};
 }
 try { const r=await main(); print(r); if (r.ok === false) process.exitCode=2; }

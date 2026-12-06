@@ -4,7 +4,7 @@ import path from 'node:path';
 import { existsSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { prepareEvalTrial,snapshotEvalWorkspace } from '../scripts/lib/eval-cases.mjs';
-import { checkWork } from '../scripts/lib/check-work.mjs';
+import { checkWork,reserveReviews,recordReview } from '../scripts/lib/check-work.mjs';
 import { jobRoot,initializeGit,verifyWriteRoots } from '../scripts/lib/native-run.mjs';
 import { source } from '../scripts/lib/lab.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
@@ -64,6 +64,45 @@ test('必須入力の範囲漏れと検査後のCSV変更で完了を拒否',asy
     return original(lab,q);
   };
   assert.equal((await checkWork(lab,args,services)).status,'未完了・判断待ち');
+});
+test('単独の役割起動も台帳名・予約名・Windowsデバイス名・既存試行を拒否',async t=>{
+  const {lab}=await fixture(t);
+  const dir=path.join(lab.root,'control/test/work/daily');
+  const start=attemptId=>reserveReviews(dir,{job:'daily',role:'harness-qa',attemptId,progress:sha256(attemptId)});
+  for(const id of ['work','WORK','a-RePoRt','con','LPT1'])assert.throws(()=>start(id),/attempt already|invalid/);
+  assert.equal(existsSync(path.join(dir,'work.json')),false);
+  start('single');
+  assert.throws(()=>recordReview(dir,'../outside',{verified:true}),/invalid/);
+  assert.throws(()=>recordReview(dir,'other',{verified:true}),/unknown/);
+  assert.equal(existsSync(path.join(dir,'other.json')),false);
+  assert.throws(()=>start('SINGLE'),/attempt already/);
+  recordReview(dir,'single',{verified:true});
+  assert.equal(JSON.parse(readFileSync(path.join(dir,'work.json'),'utf8')).attempts[0].state,'completed');
+});
+test('派生試行名と出力先を予約前に確認し、衝突で進捗を消費しない',async t=>{
+  const {lab,args,services}=await fixture(t);
+  const dir=path.join(lab.root,'control/test/work/daily');
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(path.join(dir,'A-REPORT.json'),'existing');
+  await assert.rejects(checkWork(lab,args,services),/attempt already/);
+  await assert.rejects(checkWork(lab,{...args,attemptId:'x'.repeat(48)},services),/invalid/);
+  assert.equal(existsSync(path.join(dir,'work.json')),false);
+  assert.equal(readFileSync(path.join(dir,'A-REPORT.json'),'utf8'),'existing');
+  assert.equal((await checkWork(lab,{...args,attemptId:'x'.repeat(47)},services)).ok,true);
+});
+test('保存中の衝突時も両役を回収し、上書きせず失敗を台帳に残す',async t=>{
+  const {lab,args,services}=await fixture(t);
+  const dir=path.join(lab.root,'control/test/work/daily');
+  const run=services.runRole;
+  services.runRole=async(lab,r)=>{
+    if(r.role==='harness-qa')writeFileSync(path.join(dir,r.attemptId+'.json'),'existing');
+    else await new Promise(resolve=>setTimeout(resolve,20));
+    return run(lab,r);
+  };
+  await assert.rejects(checkWork(lab,args,services),{code:'EEXIST'});
+  assert.equal(readFileSync(path.join(dir,'a-harness-qa.json'),'utf8'),'existing');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir,'work.json'),'utf8')).attempts.map(a=>a.state),['failed','completed']);
+  assert.equal(existsSync(path.join(dir,'a-report.json')),false);
 });
 test('Gitに触る前にリンクを拒否、余分な書き込み先・未回収のCLIを封鎖',async t=>{
   const {lab,cwd}=await fixture(t);

@@ -6,6 +6,7 @@
 Plan は既定で読み取り専用。Apply は競合がない場合だけ書き込む。
 Verify は対象のハッシュと発見候補を返す。
 Restore は直近の適用から選択範囲を復元し、手編集したファイルを保持する。
+中断時は表示された対象を確認後、Recover に同じ planDigest を渡して中断前へ戻す。復旧後は Plan からやり直す。
 適用と復元は隔離先の backups/harness-sync に元バイトと中断回復情報を保存する。
 .PARAMETER DestinationRoot
 Windows のローカル AppData/Temp または Linux の /tmp の直下または配下にある、
@@ -13,13 +14,14 @@ Windows のローカル AppData/Temp または Linux の /tmp の直下または
 .PARAMETER Scope
 隔離先の .codex/AGENTS.md、.agents/skills、.codex/agents を、All または個別に指定する。
 .PARAMETER ExpectedPlanDigest
-Apply 時に、先に取得した Plan の planDigest と一致する場合だけ書き込む。
+Apply で指定した場合、先に取得した Plan の planDigest と一致する場合だけ書き込む。省略時はその場で計画して適用する。
+Recover では PendingRecovery の planDigest が必須。Scope は復旧対象の全ファイルを含める。
 .OUTPUTS
 JSON と終了値。0 は成功、2 は競合または検証不一致、1 は入力・処理エラー。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Plan', 'Apply', 'Verify', 'Restore')]
+    [ValidateSet('Plan', 'Apply', 'Verify', 'Restore', 'Recover')]
     [string] $Mode = 'Plan',
     [string] $DestinationRoot,
     [ValidateSet('All', 'Policy', 'Skills', 'Roles')]
@@ -36,10 +38,11 @@ $ErrorActionPreference = 'Stop'
 function Invoke-HarnessSync {
     $result = $null
     if (!$DestinationRoot) { throw 'destination-root-required' }
-    if ($ExpectedPlanDigest -and $Mode -ne 'Apply') { throw 'plan-digest-requires-apply' }
+    if ($ExpectedPlanDigest -and $Mode -notin @('Apply', 'Recover')) { throw 'plan-digest-requires-apply-or-recover' }
     $source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $root = Get-SyncDestinationRoot $DestinationRoot $source
-    $mutex = [Threading.Mutex]::new($false, ('codex-harness-sync-' + (Get-SyncDestinationId $root)))
+    $prefix = if ($IsWindows) { 'Global\codex-harness-sync-' } else { 'codex-harness-sync-' }
+    $mutex = [Threading.Mutex]::new($false, ($prefix + (Get-SyncDestinationId $root)))
     $locked = $false
     $report = [ordered]@{ mode = $Mode; scope = $Scope; status = 'Ok'; writes = 0; recovery = 'NotNeeded'; recoveryWrites = 0 }
     $exitCode = 0
@@ -55,12 +58,22 @@ function Invoke-HarnessSync {
         }
         $state = Get-SyncState $root
         if ($null -ne $state.pending) {
-            if ($Mode -in @('Plan', 'Verify')) {
+            $report.pendingMode = $state.pending.mode
+            $report.files = @($state.pending.changes | ForEach-Object {
+                @{ path = $_.path; kind = Get-SyncOwnedKind $_.path; status = 'Pending'
+                   beforeHash = $_.beforeHash; afterHash = $_.afterHash }
+            })
+            $report.planDigest = $state.recoveryDigest
+            if ($Mode -ne 'Recover' -or !$ExpectedPlanDigest) {
                 $report.status = 'PendingRecovery'
-                $report.pendingMode = $state.pending.mode
-                $report.files = @($state.pending.changes | ForEach-Object { @{ path = $_.path; status = 'Pending' } })
                 return @{ report = $report; code = 2 }
             }
+            if ($ExpectedPlanDigest -cne $report.planDigest -or
+                ($Scope -ne 'All' -and @($report.files | Where-Object kind -ne $Scope).Count -gt 0)) {
+                $report.status = 'PlanChanged'
+                return @{ report = $report; code = 2 }
+            }
+            $null = $state.Remove('recoveryDigest')
             $undone = Undo-SyncPending $root $state
             $report.recoveryWrites = $undone.writes
             if ($undone.conflicts.Count -gt 0) {
@@ -70,6 +83,11 @@ function Invoke-HarnessSync {
                 return @{ report = $report; code = 2 }
             }
             $report.recovery = 'Recovered'
+            return @{ report = $report; code = 0 }
+        }
+        if ($Mode -eq 'Recover') {
+            $report.status = 'NothingToRecover'
+            return @{ report = $report; code = 0 }
         }
 
         if ($Mode -eq 'Restore') {

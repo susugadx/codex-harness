@@ -152,7 +152,8 @@ function Get-SyncFile([string] $Path, [long] $Limit = $syncFileLimit) {
     if ($null -eq $attributes) {
         return @{ bytes = $null; hash = $null }
     }
-    if ($attributes.HasFlag([IO.FileAttributes]::Directory) -or $attributes.HasFlag([IO.FileAttributes]::Device)) {
+    if ($attributes.HasFlag([IO.FileAttributes]::Directory) -or $attributes.HasFlag([IO.FileAttributes]::Device) -or
+        ($IsLinux -and (Get-Item -LiteralPath $Path -Force).UnixStat.ItemType -ne 'File')) {
         throw 'path-is-not-a-regular-file'
     }
     try {
@@ -160,7 +161,7 @@ function Get-SyncFile([string] $Path, [long] $Limit = $syncFileLimit) {
         try {
             if ($stream.Length -gt $Limit) { throw 'file-too-large' }
             $bytes = [byte[]]::new([int] $stream.Length)
-            $stream.ReadExactly($bytes)
+            $stream.ReadExactly($bytes, 0, $bytes.Length)
         } finally {
             $stream.Dispose()
         }

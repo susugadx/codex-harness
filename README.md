@@ -2,6 +2,46 @@
 
 複数の開発プロジェクトや技術調査などで使う Codex の作業ルール、Skills、レビュー手順を管理する。
 
+## 日常版を使う
+
+案件の Codex からこのリポジトリを読める場合、次のように依頼する。リンク先の相対パスはハーネスのルートを基準にする。
+
+> この案件のルールを優先し、〈ハーネスの絶対パス〉の AGENTS.md の日常手順で〈依頼内容と受け入れ条件〉を進めてください。通常のサブエージェントへの委任、実装、検査、修正を許可します。結果は最後にまとめ、commit・push・配布は保留してください。
+
+[親の手順](AGENTS.md) と既存29 Skillsを使い、担当の起動と結果回収は親 Codex が行う。個人設定の更新、別アカウント、別 CLI は不要。役割定義を自動発見できない場合も親が指示を渡せる。これは通常の委任であり、担当の実効権限の隔離は保証しない。
+
+### 親が使う記録と終了判定
+
+[実行例と異常系](tests/work.test.mjs) を参照。Node.js 22 からハーネスの scripts/lib を import する。Windows の Git は標準の Program Files 配下を使用する。
+
+- 親専用の Git 外の絶対パスで updateLedger を使い、初回だけ newWork を呼ぶ。reserve で一意の試行 id、担当 agent、役 role、仕事の単位 task、完了済みの依存試行 dependsOn を渡す。編集する場合は必ず checkout と writes を宣言する。実際の起動は予約後に行い、回収後に settle する。再試行では元の task を維持し、変更根拠の SHA-256 を progress に渡す。
+- 親が targetIdentity で算出した targetId を QA・レビューの予約と依頼に含める。応答と起動履歴を照合してから verified と readOk を判定する。finish に必須テスト名、実測結果、担当の証拠、未解決事項を渡す。記録自体は権限を強制しない。終了直前に対象が変わったら取り直す。
+- 台帳のロックが残ったときは所有プロセスの終了と台帳の状態を確認する。回収不能のまま別の試行を始めない。振り返りには retrospective を使用する。
+
+### 一時配布と復元の確認
+
+PowerShell 7.4 以上でこのリポジトリのルートから実行する。個人環境へは適用しない。対象は既存の規約原本、Skills、2役で、親の進行手順は上記の参照で使う。
+
+```powershell
+$base = if ($IsWindows) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp' } else { '/tmp' }
+$path = Join-Path $base ('harness-' + [guid]::NewGuid())
+$dest = if ($IsWindows) { (New-Item -Path $path -ItemType Directory -ErrorAction Stop).FullName } else {
+    [IO.Directory]::CreateDirectory($path, [IO.UnixFileMode]448).FullName
+}
+$sync = @('-NoProfile','-File','scripts/Sync-Harness.ps1','-DestinationRoot',$dest)
+$plan = pwsh @sync -Mode Plan | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$plan.planDigest) { throw '計画を確認してください' }
+pwsh @sync -Mode Apply -ExpectedPlanDigest $plan.planDigest
+if ($LASTEXITCODE -ne 0) { throw '適用結果を確認してください' }
+pwsh @sync -Mode Verify
+if ($LASTEXITCODE -ne 0) { throw '差分とバックアップを確認してください' }
+pwsh @sync -Mode Restore
+if ($LASTEXITCODE -ne 0) { throw '競合を確認し、手編集を保持してください' }
+```
+
+`PendingRecovery` が出た場合は書き込みを中止する。同じ配布先で `$pending = pwsh @sync -Mode Plan | ConvertFrom-Json` を実行し、中断した処理と全ファイルが今回の管理対象であると確認した場合に限り、`pwsh @sync -Mode Recover -Scope All -ExpectedPlanDigest $pending.planDigest` を実行する。成功後は同じ配布先で Plan から再確認する。手編集があれば復旧を強行しない。
+
+復元は直近の適用範囲が対象。バックアップと中断時の一時ファイルが残る場合がある。検査条件は [CI](.github/workflows/harness-checks.yml)、制約は [SECURITY.md](SECURITY.md) を参照。
 ## 管理範囲
 
 | 管理先 | 置くもの |

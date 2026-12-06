@@ -259,6 +259,7 @@ public static class FixtureOwner {
   `;
   const result=spawnSync('pwsh.exe',['-NonInteractive','-NoProfile','-Command',script+check],{cwd:source,timeout:20000,
     env:{...process.env,HARNESS_TEST_PARENT:dir},windowsHide:true,encoding:'utf8'});
+  assert.ifError(result.error);
   assert.equal(result.status,0,result.stderr);
 }
 test('Windows 標準ユーザーには原本の RX と受領ファイルだけの書き込みを許可する',{skip:process.platform!=='win32'},t=>{

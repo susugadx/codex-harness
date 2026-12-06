@@ -22,4 +22,5 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install "https://codeload.github.com/agentskills/agentskills/zip/83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
       - run: python -X utf8 scripts/check-skills.py
-      - run: node --test "tests/*.test.mjs"
+      # Windows の権限検査で起動する PowerShell とコンパイラの競合を抑える。
+      - run: node --test --test-concurrency=2 "tests/*.test.mjs"

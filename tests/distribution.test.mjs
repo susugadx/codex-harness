@@ -9,7 +9,6 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
@@ -374,7 +373,7 @@ test('a concurrent operation observes a lock even with a Windows-equivalent path
   const normalized = windows ? f.destination.toUpperCase() : f.destination;
   const digest = createHash('sha256').update(normalized).digest('hex');
   const release = await hold(`
-    $mutex = [Threading.Mutex]::new($true, 'codex-harness-sync-${digest}')
+    $mutex = [Threading.Mutex]::new($true, '${windows ? "Global\\" : ""}codex-harness-sync-${digest}')
     try { [Console]::WriteLine('READY'); $null = [Console]::ReadLine() }
     finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
   `);
@@ -427,7 +426,68 @@ test('Apply and Restore preserve pre-existing staging files without a journal', 
   assert.deepEqual(after, original);
 });
 
-test('a killed Apply leaves a journal, Plan stays read-only and retry recovers the partial transaction', { timeout: 45000 }, async (t) => {
+// 試験用のコピーだけで指定した書き込みと履歴確定の間を停止する。
+async function interrupt(f,mode,first) {
+  const script = 'scripts/HarnessDistribution.Transaction.ps1';
+  const original = get(f.source,script);
+  const needle = 'Set-SyncManagedFile $Root $change';
+  const hook = needle + "\n            if ($change.path -ceq '" + first +
+    "') { [Console]::WriteLine('READY'); $null = [Console]::ReadLine() }";
+  const instrumented = original.replaceAll(needle + '\n', hook + '\n').replaceAll(needle + '\r\n',hook + '\r\n');
+  assert.notEqual(instrumented, original);
+  put(f.source,script,instrumented);
+  const child = spawn('pwsh',command(f.source,f.destination,'-Mode',mode),{timeout:30000});
+  const closed = once(child,'close');
+  child.stderr.resume();
+  let output = '';
+  try {
+    for await (const data of child.stdout) {
+      output += data;
+      if (output.includes('READY')) break;
+    }
+    assert.match(output,/READY/);
+    assert.equal(child.kill(),true);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    put(f.source,script,original);
+  }
+}
+
+test('Restore refers to history within the state limit and can be interrupted and reversed', async (t) => {
+  const f = fixture(t);
+  const paths = 'scripts/HarnessDistribution.Paths.ps1';
+  put(f.source,paths,get(f.source,paths).replace('$syncStateLimit = 128MB','$syncStateLimit = 48KB'));
+  put(f.source,'policy/windows/AGENTS.md','x'.repeat(24*1024));
+  succeeded(run(f,['-Mode','Apply']));
+  await interrupt(f,'Restore',policy);
+  const state = readState(f.destination);
+  assert.equal(state.pending.mode,'Restore');
+  assert.ok(state.pending.paths.includes(policy));
+  assert.ok(!existsSync(path.join(f.destination,policy)));
+  const plan = run(f);
+  rejected(plan,'PendingRecovery');
+  const recovery = succeeded(run(f,['-Mode','Recover','-ExpectedPlanDigest',plan.planDigest]));
+  assert.equal(recovery.recovery,'Recovered');
+  assert.equal(get(f.destination,policy),'x'.repeat(24*1024));
+  assert.equal(succeeded(run(f,['-Mode','Restore'])).writes,4);
+  assert.deepEqual(readState(f.destination).history,[]);
+  put(f.source,'policy/windows/AGENTS.md','x'.repeat(48*1024));
+  const before = snapshot(f.destination);
+  rejected(run(f,['-Mode','Apply']),'Error','state-too-large');
+  assert.deepEqual(snapshot(f.destination),before);
+});
+
+test('Plan rejects a Linux FIFO before opening it', {skip:process.platform !== 'linux'}, t=>{
+  const f = fixture(t);
+  mkdirSync(path.join(f.destination,'.codex'));
+  assert.equal(spawnSync('mkfifo',[path.join(f.destination,policy)]).status,0);
+  const plan = run(f,['-Scope','Policy']);
+  rejected(plan,'Conflict');
+  assert.equal(plan.files[0].reason,'path-is-not-a-regular-file');
+});
+
+test('a killed Apply leaves a journal, Plan stays read-only and explicit recovery reverses the partial transaction', { timeout: 90000 }, async (t) => {
   const f = fixture(t);
   const artifact = f.manifest.artifacts.find(({ kind }) => kind === 'skill');
   const first = '.agents/skills/example-skill/references/a-000.md';
@@ -437,31 +497,26 @@ test('a killed Apply leaves a journal, Plan stays read-only and retry recovers t
     put(f.source, `skills/example-skill/${name}`, `fixture-${index}\n`);
   }
   f.save();
-  const child = spawn('pwsh', command(f.source, f.destination, '-Mode', 'Apply'));
-  const closed = once(child, 'close');
-  child.stdout.resume();
-  child.stderr.resume();
-  try {
-    const deadline = Date.now() + 25000;
-    while (!existsSync(path.join(f.destination, first)) && child.exitCode === null && Date.now() < deadline) {
-      await setTimeout(5);
-    }
-    assert.ok(existsSync(path.join(f.destination, first)), 'must observe a write before killing Apply');
-    assert.equal(child.kill(), true);
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await closed;
-  }
+  await interrupt(f,'Apply',first);
+  assert.ok(existsSync(path.join(f.destination, first)));
   assert.equal(readState(f.destination).pending.mode, 'Apply');
   assert.equal(readState(f.destination).history.length, 0);
   put(f.destination, 'backups/harness-sync/stage.tmp', 'not part of the interrupted operation');
   const partial = snapshot(f.destination);
-  rejected(run(f), 'PendingRecovery');
+  const pending = run(f);
+  rejected(pending, 'PendingRecovery');
+  assert.match(pending.planDigest,/^[0-9a-f]{64}$/);
+  const recover = ['-Mode','Recover','-ExpectedPlanDigest',pending.planDigest];
+  rejected(run(f,['-Mode','Apply','-Scope','Policy','-ExpectedPlanDigest','0'.repeat(64)]),'PendingRecovery');
+  rejected(run(f,['-Mode','Restore']),'PendingRecovery');
+  rejected(run(f,['-Mode','Recover']),'PendingRecovery');
+  rejected(run(f,[...recover,'-Scope','Policy']),'PlanChanged');
+  rejected(run(f,['-Mode','Recover','-ExpectedPlanDigest','0'.repeat(64)]),'PlanChanged');
   rejected(run(f, ['-Mode', 'Verify']), 'PendingRecovery');
   assert.deepEqual(snapshot(f.destination), partial);
 
   put(f.destination, first, 'a post-interruption hand edit');
-  const conflict = run(f, ['-Mode', 'Apply']);
+  const conflict = run(f, recover);
   rejected(conflict, 'Conflict');
   assert.equal(conflict.recovery, 'Blocked');
   assert.equal(conflict.files.find(({ path }) => path === first).reason, 'destination-changed-during-interruption');
@@ -469,8 +524,11 @@ test('a killed Apply leaves a journal, Plan stays read-only and retry recovers t
   assert.equal(readState(f.destination).pending.mode, 'Apply');
 
   put(f.destination, first, 'fixture-0\n');
-  const applied = succeeded(run(f, ['-Mode', 'Apply']));
-  assert.equal(applied.recovery, 'Recovered');
+  const recovered = succeeded(run(f,recover));
+  assert.equal(recovered.recovery, 'Recovered');
+  assert.ok(!existsSync(path.join(f.destination, first)));
+  const plan = succeeded(run(f));
+  const applied = succeeded(run(f, ['-Mode', 'Apply','-ExpectedPlanDigest',plan.planDigest]));
   assert.equal(get(f.destination, 'backups/harness-sync/stage.tmp'), 'not part of the interrupted operation');
   assert.equal(applied.writes, 154);
   const verified = succeeded(run(f, ['-Mode', 'Verify']));

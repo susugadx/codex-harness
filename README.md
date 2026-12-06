@@ -23,7 +23,11 @@
 PowerShell 7.4 以上でこのリポジトリのルートから実行する。個人環境へは適用しない。対象は既存の規約原本、Skills、2役で、親の進行手順は上記の参照で使う。
 
 ```powershell
-$dest = [IO.Directory]::CreateTempSubdirectory('harness-').FullName
+$base = if ($IsWindows) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp' } else { '/tmp' }
+$path = Join-Path $base ('harness-' + [guid]::NewGuid())
+$dest = if ($IsWindows) { (New-Item -Path $path -ItemType Directory -ErrorAction Stop).FullName } else {
+    [IO.Directory]::CreateDirectory($path, [IO.UnixFileMode]448).FullName
+}
 $sync = @('-NoProfile','-File','scripts/Sync-Harness.ps1','-DestinationRoot',$dest)
 $plan = pwsh @sync -Mode Plan | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$plan.planDigest) { throw '計画を確認してください' }
@@ -34,6 +38,8 @@ if ($LASTEXITCODE -ne 0) { throw '差分とバックアップを確認してく�
 pwsh @sync -Mode Restore
 if ($LASTEXITCODE -ne 0) { throw '競合を確認し、手編集を保持してください' }
 ```
+
+`PendingRecovery` が出た場合は書き込みを中止する。同じ配布先で `$pending = pwsh @sync -Mode Plan | ConvertFrom-Json` を実行し、中断した処理と全ファイルが今回の管理対象であると確認した場合に限り、`pwsh @sync -Mode Recover -Scope All -ExpectedPlanDigest $pending.planDigest` を実行する。成功後は同じ配布先で Plan から再確認する。手編集があれば復旧を強行しない。
 
 復元は直近の適用範囲が対象。バックアップと中断時の一時ファイルが残る場合がある。検査条件は [CI](.github/workflows/harness-checks.yml)、制約は [SECURITY.md](SECURITY.md) を参照。
 ## 管理範囲

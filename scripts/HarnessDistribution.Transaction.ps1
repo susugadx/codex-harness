@@ -27,7 +27,21 @@ function Get-SyncState([string] $Root) {
         }
         if ($null -ne $state.pending) {
             if ($state.pending.mode -cnotin @('Apply', 'Restore')) { throw 'invalid-pending' }
+            # 旧形式は変更内容を直接持つ。新しい復元記録は直近の履歴を参照する。
+            if ($state.pending.Contains('paths')) {
+                if ($state.pending.mode -cne 'Restore' -or $state.pending.Contains('changes') -or
+                    $state.pending.paths -isnot [array] -or $state.history.Count -eq 0) { throw 'invalid-restore' }
+                $lookup = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+                foreach ($item in $state.history[-1].changes) { $lookup.Add($item.path, $item) }
+                $state.pending.changes = @(
+                    foreach ($path in $state.pending.paths) {
+                        if ($path -isnot [string] -or !$lookup.ContainsKey($path)) { throw 'invalid-restore-path' }
+                        Reverse-SyncChange $lookup[$path]
+                    }
+                )
+            }
             Assert-SyncChanges $state.pending.changes
+            $state.recoveryDigest = $file.hash
         }
     } catch {
         throw 'state-invalid-or-for-different-destination'
@@ -155,7 +169,7 @@ function Set-SyncAtomicFile {
     $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         try {
-            $stream.Write($Bytes)
+            $stream.Write($Bytes, 0, $Bytes.Length)
             $stream.Flush($true)
         } finally {
             $stream.Dispose()
@@ -173,10 +187,25 @@ function Set-SyncAtomicFile {
     }
 }
 
-function Save-SyncState([string] $Root, $State) {
-    $path = Get-SyncChildPath $Root 'backups/harness-sync/state.json'
+function Reverse-SyncChange($Change) {
+    return @{
+        path = $Change.path
+        beforeHash = $Change.afterHash
+        beforeBytes = $Change.afterBytes
+        afterHash = $Change.beforeHash
+        afterBytes = $Change.beforeBytes
+    }
+}
+
+function ConvertTo-SyncStateBytes($State) {
     $bytes = $syncUtf8.GetBytes((ConvertTo-Json -InputObject $State -Depth 20 -Compress))
     if ($bytes.Length -gt $syncStateLimit) { throw 'state-too-large' }
+    return ,$bytes
+}
+
+function Save-SyncState([string] $Root, $State) {
+    $path = Get-SyncChildPath $Root 'backups/harness-sync/state.json'
+    $bytes = ConvertTo-SyncStateBytes $State
     $null = Get-SyncPathAttributes $path
     $directory = [IO.Path]::GetDirectoryName($path)
     if ($IsWindows) {
@@ -236,6 +265,13 @@ function Undo-SyncPending([string] $Root, $State) {
 }
 
 function Invoke-SyncTransaction([string] $Root, $State, [string] $Mode, [array] $Changes, [array] $NextHistory) {
+    # 復元時は履歴を維持したまま対象の名前だけを重ねる。全件分の容量を適用前に確認する。
+    if ($Mode -eq 'Apply') {
+        $check = @{} + $State
+        $check.history = $NextHistory
+        $check.pending = @{ mode = 'Restore'; paths = @($Changes | ForEach-Object path) }
+        $null = ConvertTo-SyncStateBytes $check
+    }
     $changesToWrite = @($Changes | Where-Object { $_.beforeHash -cne $_.afterHash })
     if ($changesToWrite.Count -eq 0) {
         foreach ($change in $Changes) {
@@ -247,7 +283,9 @@ function Invoke-SyncTransaction([string] $Root, $State, [string] $Mode, [array] 
     }
     $originalHistory = $State.history
     $pending = @{ mode = $Mode; changes = $changesToWrite }
-    $State.pending = $pending
+    $State.pending = if ($Mode -eq 'Restore') {
+        @{ mode = 'Restore'; paths = @($changesToWrite | ForEach-Object path) }
+    } else { $pending }
     Save-SyncState $Root $State
     $failedPath = 'backups/harness-sync/state.json'
     try {
@@ -295,13 +333,7 @@ function Get-SyncRestorePlan([string] $Root, [string] $Scope, $Latest) {
             try {
                 $current = Get-SyncFile (Get-SyncChildPath $Root $change.path)
                 if ($current.hash -cne $change.afterHash) { throw 'destination-changed-since-apply' }
-                $changes.Add(@{
-                    path = $change.path
-                    beforeHash = $change.afterHash
-                    beforeBytes = $change.afterBytes
-                    afterHash = $change.beforeHash
-                    afterBytes = $change.beforeBytes
-                })
+                $changes.Add((Reverse-SyncChange $change))
                 $result.status = if ($null -eq $change.beforeHash) { 'Remove' } elseif (
                     $change.beforeHash -ceq $change.afterHash
                 ) { 'Leave' } else { 'Revert' }

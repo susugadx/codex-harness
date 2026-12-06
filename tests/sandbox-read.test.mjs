@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { blockCleanup, requireCleanup } from '../scripts/lib/native-run.mjs';
 import { prepareLab, source } from '../scripts/lib/lab.mjs';
 import { sandboxRead } from '../scripts/lib/sandbox-read.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
@@ -51,6 +52,58 @@ test('SandboxRead はゼロ終了の欠測・誤値、非ゼロ終了、期限�
     assert.equal(seen.ok,false);
     assert.equal(seen.problem,expected);
     assert.equal(seen.cleanupUnconfirmed,uncertain);
+    assert.deepEqual(readdirSync(config.parentDirectory),[]);
+  }
+});
+
+test('CLI が回収不能なら版照会でも本検査でも一時領域の削除前に後続を停止する', t => {
+  for (const stage of ['version','sandbox']) {
+    const lab={root:temporary(t)};
+    mkdirSync(path.join(lab.root,'control'));
+    const parentDirectory=path.join(lab.root,'jobs');
+    mkdirSync(parentDirectory);
+    let launches=0, notifications=0;
+    const config={
+      parentDirectory,environment:()=>({SystemRoot:lab.root}),
+      execute:(_,args)=>{
+        launches++;
+        if (args[0]==='--version' && stage==='sandbox') return {status:0,stdout:'codex-cli 1.0.0'};
+        return {status:null,error:{code:'ETIMEDOUT'}};
+      },
+      onCleanupUnconfirmed:()=>{notifications++;blockCleanup(lab);},
+      removeFixture:()=>{
+        assert.throws(()=>requireCleanup(lab),/cleanup unverified/);
+        throw Object.assign(new Error('fixture busy'),{code:'EBUSY'});
+      },
+    };
+    requireCleanup(lab);
+    assert.throws(()=>sandboxRead(process.execPath,config),{code:'EBUSY'});
+    assert.equal(launches,stage==='version'?1:2);
+    assert.equal(notifications,1);
+    assert.throws(()=>requireCleanup(lab),/cleanup unverified/);
+  }
+});
+
+test('版照会で不明な終了・出力超過・例外を検出した場合も次のコマンドを起動しない',t=>{
+  for (const version of [{status:null},{status:0,signal:'SIGTERM'},{status:0,error:{code:'ENOBUFS'}},
+    new Error('execution interrupted'),{status:1},{status:0,stdout:'not codex'}]) {
+    const config=options(t,()=>assert.fail('sandbox started without verified version'));
+    let blocked=0, calls=0;
+    config.onCleanupUnconfirmed=()=>blocked++;
+    config.execute=()=>{
+      calls++;
+      if (version instanceof Error) throw version;
+      return version;
+    };
+    if (version instanceof Error) assert.throws(()=>sandboxRead(process.execPath,config),/execution interrupted/);
+    else {
+      const result=sandboxRead(process.execPath,config);
+      assert.equal(result.ok,false);
+      assert.equal(result.cleanupUnconfirmed,!!blocked);
+      assert.equal(result.observedSha256,null);
+    }
+    assert.equal(calls,1);
+    assert.equal(blocked,version.status==null||version.signal||version.error?1:0);
     assert.deepEqual(readdirSync(config.parentDirectory),[]);
   }
 });

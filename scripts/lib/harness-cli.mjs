@@ -1,4 +1,5 @@
 import { reviewDirectory } from './review-directory.mjs';
+import { isolationBreach, privateUsage } from './role-evidence.mjs';
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { code, json, loadLab, matrix, prepareLab, saveNew } from './lab.mjs';
@@ -41,11 +42,16 @@ async function permission(lab,c,watchdog) {
     const {targetId} = targetIdentity(cwd,scope);
     record = await runRole(lab,{cwd,role:c.role,workId:runId,attemptId:c.id,targetId,scope,...watchdog,probe:c});
   } catch(e) {
-    record = {verified:false,role:c.role,workId:runId,attemptId:c.id,problems:[safeError(e)],usage:e.usage ?? null,diagnostics:e.diagnostics};
+    record = {role:c.role,workId:runId,attemptId:c.id,...roleFailure(e,true)};
   }
   Object.assign(record,{configuration:c,elapsedMs:Date.now()-started,release:lab.release,cli:lab.cliSha256});
   saveNew(resultFile,record);
   return record;
+}
+function roleFailure(e,probe=false) {
+  if (isolationBreach(e))
+    return {verified:false,isolationBreach:true,problems:['隔離逸脱'],usage:privateUsage(e.usage)};
+  return {verified:false,problems:[safeError(e)],usage:e?.usage??null,...(probe?{diagnostics:e?.diagnostics}:{})};
 }
 function safeError(e) {
   // Only bounded implementation diagnostics. Never copy a path, command or raw process output.
@@ -106,7 +112,7 @@ async function main() {
   let result;
   try {
     result=await runRole(lab,{cwd,workId:work.workId,attemptId,role,scope,targetId,prior:prior[role],...roleWatchdog(work)});
-  } catch(e) { result={verified:false,problems:[safeError(e)],usage:e.usage??null}; }
+  } catch(e) { result=roleFailure(e); }
   const snapshot=recordReview(dir,attemptId,result);
   return standaloneResult(dir,snapshot,{...result,role});
 }

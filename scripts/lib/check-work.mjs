@@ -4,7 +4,7 @@ import { code,roles,saveNew,source } from './lab.mjs';
 import { blockIsolation, requireCleanup, runRole,jobRoot } from './native-run.mjs';
 import { snapshotEvalWorkspace } from './eval-cases.mjs';
 import { reviewDirectory } from './review-directory.mjs';
-import { isolationBreach, validResolution } from './role-evidence.mjs';
+import { isolationBreach, privateUsage, validResolution } from './role-evidence.mjs';
 import { relativeName,targetIdentity,sha256 } from './target.mjs';
 import { newWork,reserve,settle,finish,retrospective,updateLedger,operationDeadline,reviewProgress,roleWatchdog } from './work.mjs';
 import { measureChecks } from './batch-adapters.mjs';
@@ -131,7 +131,7 @@ export async function checkWork(lab,{runId,job,caseId,scope,attemptId},services=
         outstanding.push('隔離逸脱を確認したため後続起動を停止');
       }
       r={workId:work.workId,attemptId:ids[i],role,targetId,verified:false,isolationBreach:true,
-        problems:[blocked?'隔離停止中のため未起動':'隔離逸脱'],usage:null};
+        problems:[blocked?'隔離停止中のため未起動':'隔離逸脱'],usage:blocked?null:privateUsage(r.usage)};
       blocked=true;
     }
     try { state=recordReview(directory,ids[i],r); } catch (error) { failure ??= error; }

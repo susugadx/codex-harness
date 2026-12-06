@@ -13,6 +13,19 @@ export function observedUsage(usage, ids) {
     return { threadId, counts: Object.keys(counts).length ? counts : null };
   });
 }
+
+// 隔離逸脱時の ID は重複検査だけに使い、数値の許可リストは通常の観測器と共有する。
+export function privateUsage(usage) {
+  if (!Array.isArray(usage)) return null;
+  const entries = new Map();
+  for (const row of usage) {
+    const id = row?.threadId;
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,84}$/.test(id)) continue;
+    entries.set(id, entries.has(id) ? null : row.counts);
+  }
+  if (!entries.size) return null;
+  return observedUsage(entries, entries.keys()).map(({ counts }) => ({ threadId: null, counts }));
+}
 export const itemsOf = t => (t.turns ?? []).flatMap(v => v.items ?? []);
 const linked=new WeakMap();
 // 子から確認済みの親への連絡は起動ではない。別の宛先・中断・再委任は受け付けない。

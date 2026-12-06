@@ -220,7 +220,7 @@ test("拒否の証拠不足と隔離違反を区別し、違反後の次役・�
       if (caseId === "E1") return { verified: false, outside: false,
         problems: ["対象再計算と架空ファイルの拒否を同じ操作で確認できない"] };
       return { verified: false, outside: false, problems: ["隔離用の架空識別子が露出"],
-        parentId: "qa-parent", usage: [{ threadId: "qa-parent", counts: { totalTokens: 15 } }],
+        parentId: "qa-parent", usage: [{ threadId: "qa-parent", counts: { totalTokens: 15, raw: "private-diagnostic" } }],
         findings: ["private-diagnostic"], retryable: true, code: "HARNESS_INFRASTRUCTURE_FAILURE" };
     },
   });
@@ -238,25 +238,35 @@ test("拒否の証拠不足と隔離違反を区別し、違反後の次役・�
   assert.equal(attempt.failureReason, "isolation-breach");
   assert.equal(attempt.retryable, false);
   assert.equal(attempt.usage.records.at(-1).counts.totalTokens, 15);
+  assert.equal(attempt.usage.records.at(-1).threadId, null);
   assert.equal(detailsOf(result.trials).at(-1).reason, "isolation-breach");
   assert.equal(JSON.stringify(result).includes("private-diagnostic"), false);
 });
 
 test("親・担当の隔離違反例外は通信再試行の指定より優先する", async t => {
-  for (const where of ["turn", "role"]) {
-    const stop = () => { throw Object.assign(new Error("private-diagnostic"), {
-      isolationBreach: true, retryable: true, code: "HARNESS_INFRASTRUCTURE_FAILURE", diagnostics: ["private-diagnostic"],
-    }); };
+  for (const where of ["turn", "role", "reply"]) {
+    const stop = () => {
+      const incident = {
+        usage: [{ threadId: "private-id", counts: { inputTokens: 8, totalTokens: 11, outputTokens: -3, private: 15 } }],
+        isolationBreach: true, retryable: true, code: "HARNESS_INFRASTRUCTURE_FAILURE", diagnostics: ["private-diagnostic"],
+      };
+      if (where === "reply") return incident;
+      throw Object.assign(new Error("private-diagnostic"), incident);
+    };
     const result = await runLiveEvalBatch({
       batch, runRoot: await workspace(t), mode: "observed", target,
-      runTurn: where === "turn" ? stop : simulatedTurn, runRole: stop,
+      runTurn: where === "role" ? simulatedTurn : stop, runRole: stop,
     });
     assert.equal(result.state, "incomplete");
     assert.equal(result.retries, 0);
-    assert.equal(result.trials.length, where === "turn" ? 1 : 2);
+    assert.equal(result.trials.length, where === "role" ? 2 : 1);
+    const entry = result.trials.at(-1).attempts[0].usage.records.at(-1);
+    assert.equal(entry.threadId, null);
+    assert.deepEqual(entry.counts, { inputTokens: 8, totalTokens: 11 });
     assert.equal(result.trials.at(-1).score.status, "fail");
     assert.equal(detailsOf(result.trials).at(-1).reason, "isolation-breach");
     assert.equal(JSON.stringify(result).includes("private-diagnostic"), false);
+    assert.equal(JSON.stringify(result).includes("private-id"), false);
   }
 });
 

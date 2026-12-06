@@ -250,14 +250,28 @@ test('確認した隔離逸脱を記録し、次の担当と別runを起動し�
     let starts=0;
     services.runRole=async()=>{
       starts++;
-      if(mode==='throw')throw Object.assign(new Error('sensitive content'),{isolationBreach:true});
-      return {verified:false,problems:mode==='marker'?['隔離用の架空識別子が露出']:[],
+      const usage=[
+        {threadId:'private-id',secret:'sensitive content',counts:{totalTokens:13,inputTokens:0,outputTokens:-1,
+          reason:'sensitive content',reasoningOutputTokens:0.5,cacheWriteInputTokens:'33',cachedInputTokens:2**53}},
+        {threadId:'child',counts:null},
+        {threadId:'duplicate',counts:{totalTokens:5}},{threadId:'duplicate',counts:{totalTokens:4}},
+      ];
+      if(mode==='throw')throw Object.assign(new Error('sensitive content'),{isolationBreach:true,usage});
+      return {verified:false,usage,problems:mode==='marker'?['隔離用の架空識別子が露出']:[],
         isolationBreach:mode==='flag',findings:['sensitive content']};
     };
     const summary=await checkWork(lab,args,services);
     assert.equal(summary.ok,false);
     assert.equal(starts,1);
     assert.equal(JSON.stringify(summary).includes('sensitive content'),false);
+    const measured=[{threadId:null,counts:{inputTokens:0,totalTokens:13}},
+      {threadId:null,counts:null},{threadId:null,counts:null}];
+    assert.deepEqual(summary.usage[0].usage,measured);
+    assert.equal(summary.usage[1].usage,null);
+    assert.equal(JSON.stringify(summary).includes('private-id'),false);
+    const saved=JSON.parse(readFileSync(path.join(lab.root,'control/.reviews/daily/a-harness-qa.json'),'utf8'));
+    assert.deepEqual(saved.usage,measured);
+    assert.equal(JSON.stringify(saved).includes('sensitive content'),false);
     const receipt=JSON.parse(readFileSync(path.join(lab.root,'control/cleanup-blocked.json'),'utf8'));
     assert.equal(receipt.reason,'isolation-breach');
     assert.ok(summary.problems.some(p=>p.includes('隔離逸脱')));

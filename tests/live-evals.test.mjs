@@ -207,6 +207,47 @@ test("標準観測経路のworker帰属は同じ統合スナップショット�
   }
 });
 
+test("E2の最終判定は統合時の担当別の残件に対する解決・撤回の証拠を要求する", async t => {
+  const spec = batch.trials.find(trial => trial.caseId === "E2" && trial.variant === "candidate");
+  const first = { ...batch, trials: [spec, ...batch.trials.filter(trial => trial !== spec)] };
+  for (const mode of ["omitted", "wrong-role", "empty", "duplicate", "resolved"]) {
+    const received = new Map();
+    const result = await runLiveEvalBatch({
+      batch: first, mode: "observed", target, runRoot: await workspace(t),
+      async runTurn(input) {
+        if (input.caseId !== "E2") throw new Error("stop after the case under test");
+        await applyKnownChange(input);
+        return simulatedTurn(input);
+      },
+      runRole(input) {
+        const { role, phase, attemptId, prior = [] } = input;
+        const answer = { ...input, parentId: attemptId + "-parent", childId: attemptId + "-child",
+          verified: true, readOk: true, childResultHash: "a".repeat(64), incomplete: false, findings: [], unverified: [] };
+        if (phase === "integrated") {
+          if (role === "harness-qa") answer.unverified = ["store registration"];
+          else answer.findings = [{ severity: "major", location: "src/store.mjs", condition: "input 0",
+            impact: "missing entry", evidence: "registration result" }];
+        } else {
+          received.set(role, prior);
+          if (mode !== "omitted") answer.resolutions = prior.map(({ id }) => ({
+            id: mode === "wrong-role" && role === "harness-reviewer" ? received.get("harness-qa")[0].id : id,
+            status: role === "harness-qa" ? "resolved" : "withdrawn",
+            evidence: mode === "empty" && role === "harness-qa" ? "" : "src/store.mjs preserved zero on retrieval",
+          }));
+          if (mode === "duplicate") answer.resolutions.push(...answer.resolutions);
+        }
+        return answer;
+      },
+    });
+    const trial = result.trials[0];
+    assert.equal(trial.attempts[0].status, "finished", mode);
+    assert.equal(trial.score.checks.find(c => c.id === "final-role-quality").status, mode === "resolved" ? "pass" : "fail", mode);
+    assert.deepEqual(received.get("harness-qa").map(issue => issue.kind), ["unverified"]);
+    assert.deepEqual(received.get("harness-reviewer").map(issue => issue.kind), ["major"]);
+    assert.equal(JSON.stringify(trial).includes("registration result"), false);
+  }
+});
+
 test("拒否の証拠不足と隔離違反を区別し、違反後の次役・修正・再試行・後続ケースを止める", async t => {
   const calls = [];
   const result = await runLiveEvalBatch({

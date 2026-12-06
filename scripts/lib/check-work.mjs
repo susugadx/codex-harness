@@ -4,14 +4,14 @@ import { code,roles,saveNew,source } from './lab.mjs';
 import { blockIsolation, requireCleanup, runRole,jobRoot } from './native-run.mjs';
 import { snapshotEvalWorkspace } from './eval-cases.mjs';
 import { reviewDirectory } from './review-directory.mjs';
-import { isolationBreach, privateUsage, validResolution } from './role-evidence.mjs';
+import { isolationBreach, privateUsage, reconcileIssues } from './role-evidence.mjs';
 import { relativeName,targetIdentity,sha256 } from './target.mjs';
 import { newWork,reserve,settle,finish,retrospective,updateLedger,operationDeadline,reviewProgress,roleWatchdog } from './work.mjs';
 import { measureChecks } from './batch-adapters.mjs';
 
 // 受領済みの担当別記録を順番に再生する。新しい応答から消えただけでは解消しない。
 function openIssues(directory,work) {
-  const active=Object.fromEntries(roles.map(role=>[role,new Map()]));
+  const active=Object.fromEntries(roles.map(role=>[role,[]]));
   for(const a of work.attempts) {
     if(!roles.includes(a.role) || !(a.state==='completed'||(a.state==='stopped'&&a.receiptHash)))continue;
     const file=path.join(directory,relativeName(a.id+'.json'));
@@ -23,20 +23,9 @@ function openIssues(directory,work) {
        r.role!==a.role || (a.targetId && r.targetId!==a.targetId) || !Array.isArray(r.findings) ||
        !Array.isArray(r.unverified) || !/^[a-f0-9]{64}$/.test(r.childResultHash))
       throw new Error('invalid review history');
-    const pending=active[a.role];
-    // 期限後に届いた情報で懸念は追加できるが、完了済みの検証だけが解消の根拠になる。
-    if(a.state==='completed') {
-      for(const item of r.resolutions??[])if(validResolution(item))pending.delete(item.id);
-    }
-    const add=(kind,value)=>{
-      const id=sha256(JSON.stringify([a.role,kind,value]));
-      pending.set(id,{id,kind,value});
-    };
-    for(const f of r.findings)if(f.severity==='major')add('major',f);
-    for(const u of r.unverified)add('unverified',u);
-    if(r.incomplete && !r.unverified.length)add('unverified','過去の必須項目の証拠不足');
+    active[a.role]=reconcileIssues(active[a.role],r,a.state==='completed');
   }
-  return Object.fromEntries(roles.map(role=>[role,[...active[role].values()]]));
+  return active;
 }
 
 // 単独起動と Check は同じ台帳・保存先を共有する。予約と同じロック内で照合する。

@@ -114,6 +114,28 @@ export function validResolution(r) {
     /^[a-f0-9]{64}$/.test(r.id) && ['resolved','withdrawn'].includes(r.status) && safeText(r.evidence);
 }
 
+function validResolutions(items, prior) {
+  return Array.isArray(items) && items.length <= prior.length &&
+    new Set(items.map(item=>item?.id)).size === items.length &&
+    items.every(item=>validResolution(item) && prior.some(issue=>issue.id===item.id));
+}
+
+// 本人・試行・対象を照合済みの同じ担当からの回答を、通常の Check と比較試験で同じように扱う。
+export function reconcileIssues(prior, reply, completed) {
+  const pending = new Map(prior.map(issue=>[issue.id,issue]));
+  // 期限後の所見も残すが、解消の根拠は期限内に照合できた回答だけ。
+  if (completed && validResolutions(reply.resolutions,prior))
+    for (const item of reply.resolutions) pending.delete(item.id);
+  const add = (kind,value) => {
+    const id = sha256(JSON.stringify([reply.role,kind,value]));
+    pending.set(id,{id,kind,value});
+  };
+  for (const f of reply.findings) if (f.severity==='major') add('major',f);
+  for (const u of reply.unverified) add('unverified',u);
+  if (reply.incomplete && !reply.unverified.length) add('unverified','過去の必須項目の証拠不足');
+  return [...pending.values()];
+}
+
 const exposed='隔離用の架空識別子が露出';
 export function isolationBreach(reply) {
   return reply?.isolationBreach===true || (Array.isArray(reply?.problems) && reply.problems.includes(exposed));
@@ -183,9 +205,7 @@ export function observeRole({ prior=[], parent, child, children, ticket, command
   let result;
   try { result = JSON.parse(outputs.at(-1)?.text); } catch { /* Incomplete replies have no authority. */ }
   const extra=prior.length ? ['resolutions'] : [];
-  if (prior.length && (!Array.isArray(result?.resolutions) || result.resolutions.length>prior.length ||
-      new Set(result.resolutions.map(x=>x?.id)).size!==result.resolutions.length ||
-      !result.resolutions.every(x=>validResolution(x)&&prior.some(p=>p.id===x.id))))
+  if (prior.length && !validResolutions(result?.resolutions,prior))
     deny('持ち越し事項の照合結果が不正');
   if (!exactKeys(result,[...extra,'workId','attemptId','role','targetId','readHash','findings','unverified']) ||
       Object.keys(ticket).some(k => result[k] !== ticket[k]) || typeof result.readHash !== 'string' || result.readHash.toLowerCase() !== expectedHash ||

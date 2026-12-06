@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "./eval-diagnostics.mjs";
-import { spawned as observedChildren, onlyParentContact, isolationBreach, privateUsage } from "./role-evidence.mjs";
+import { spawned as observedChildren, onlyParentContact, isolationBreach, privateUsage, reconcileIssues } from "./role-evidence.mjs";
 import { readdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { prepareEvalTrial, scoreEvalTrial, snapshotEvalWorkspace, summarizeEvalBatch } from "./eval-cases.mjs";
@@ -70,7 +70,7 @@ function uniqueUsage(stage, expectedIds, usage = []) {
   });
 }
 
-function rolePair(records, ticket, evidence) {
+function rolePair(records, ticket, evidence, pending, completed) {
   if (!evidence?.verified || !evidence.readOk ||
       typeof evidence.childResultHash !== "string" || !/^[0-9a-f]{64}$/.test(evidence.childResultHash) ||
       Object.entries(ticket).some(([key, value]) => evidence[key] !== value) ||
@@ -82,6 +82,13 @@ function rolePair(records, ticket, evidence) {
     Array.isArray(evidence.unverified) && typeof evidence.incomplete === "boolean" ?
     { majorFindings: evidence.findings.filter(f => f.severity === "major").length,
       unverifiedItems: evidence.unverified.length, incomplete: evidence.incomplete } : null;
+  if (quality && pending) {
+    const prior = pending.get(ticket.role) ?? [];
+    const remaining = reconcileIssues(prior, evidence, completed);
+    pending.set(ticket.role, remaining);
+    // 件数は今回の回答を示す。以前の残件が解消されなければ、今回の回答だけでは完了しない。
+    if (prior.length && remaining.length) quality.incomplete = true;
+  }
   records.push({ ...saved, type: "role-started" }, { ...saved, type: "role-completed", quality });
   return { ...saved, workId: ticket.workId, attemptId: ticket.attemptId,
     childResultHash: evidence.childResultHash, quality };
@@ -98,6 +105,7 @@ async function runTrial(options, trial, workspace, attemptNumber) {
   const attemptPrefix = workId + (attemptNumber > 0 ? "-r" + attemptNumber : "");
   const evidence = { snapshots: {}, tests: {}, events: {}, targets: { source: mode } };
   const roleRecords = [];
+  const pending = trial.caseId === "E2" ? new Map() : null;
   const skillRecords = [];
   const skillProxyRecords = [];
   const roleObservations = [];
@@ -210,6 +218,7 @@ async function runTrial(options, trial, workspace, attemptNumber) {
       const reply = await runRole({
         ...ticket, cwd: request.workspace, scope: identity.scope, deadline, variant: trial.variant,
         caseId: trial.caseId, phase, requirements: request.prompt,
+        prior: structuredClone(pending?.get(role) ?? []),
       });
       const ids = [reply?.parentId, reply?.childId].filter(safeId);
       if (isolationBreach(reply)) {
@@ -219,14 +228,14 @@ async function runTrial(options, trial, workspace, attemptNumber) {
         });
       }
       usage.push(...uniqueUsage(currentStage, ids, reply?.usage));
-      const matched = rolePair(roleRecords, ticket, reply);
+      const matched = rolePair(roleRecords, ticket, reply, pending, now() < deadline);
       if (!matched) rolesComplete = false;
       roleObservations.push({ stage: currentStage, role, verified: Boolean(matched),
         ...(reply?.problems?.length ? {issues:reply.problems.map(errorCode)} : {}),
         ...(reply?.controlCounts ? {controlCounts:reply.controlCounts} : {}),
         incomplete: matched?.quality?.incomplete ?? true, ...matched });
       if (matched) verified.push({
-        role, contextId: reply.childId, targetId: reply.targetId, incomplete: reply.incomplete !== false,
+        role, contextId: reply.childId, targetId: reply.targetId, incomplete: matched.quality?.incomplete !== false,
         findings: reply.findings ?? [], unverified: reply.unverified ?? [],
       });
     }

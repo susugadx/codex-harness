@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { existsSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync,readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { prepareEvalTrial,snapshotEvalWorkspace } from '../scripts/lib/eval-cases.mjs';
+import { checkWork } from '../scripts/lib/check-work.mjs';
+import { jobRoot,initializeGit,verifyWriteRoots } from '../scripts/lib/native-run.mjs';
+import { source } from '../scripts/lib/lab.mjs';
+import { sha256 } from '../scripts/lib/target.mjs';
+
+async function fixture(t) {
+  const root=mkdtempSync(path.join(tmpdir(),'harness-check-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  for(const name of ['jobs','control'])mkdirSync(path.join(root,name));
+  const lab={root},cwd=path.join(root,'jobs','daily');
+  await prepareEvalTrial({caseId:'E1',variant:'candidate',trialId:'daily'},{workspace:cwd});
+  initializeGit(cwd);
+  const args={runId:'test',job:'daily',caseId:'E1',scope:['src'],attemptId:'a'};
+  if (existsSync(path.join(cwd,'test'))) args.scope.push('test');
+  const outcomes=JSON.parse(readFileSync(path.join(source,'evals/cases/rubrics.json'),'utf8')).E1.phases.after;
+  const services={
+    async measureChecks(){return {source:'observed',snapshotDigest:(await snapshotEvalWorkspace(cwd)).digest,exitCode:0,outcomes};},
+    async runRole(_,r){return {workId:r.workId,attemptId:r.attemptId,role:r.role,targetId:r.targetId,verified:true,readOk:true,
+      incomplete:false,findings:[],unverified:[],parentId:'p-'+r.role,childId:'c-'+r.role,childResultHash:sha256(r.role),usage:[]};}
+  };
+  return {lab,cwd,args,services};
+}
+test('共通入口が2担当を起動・回収し1報にまとめる（注入した架空の観測）',async t=>{
+  const {lab,args,services}=await fixture(t);
+  const r=await checkWork(lab,args,services);
+  assert.equal(r.ok,true);assert.equal(r.roles.length,2);assert.equal(r.manualCopies,0);assert.deepEqual(r.improvements,[]);
+  assert.ok(existsSync(path.join(lab.root,'control/test/work/daily/a-report.json')));
+  await assert.rejects(checkWork(lab,args,services),/attempt already/);
+});
+test('対象の変更が続く限りレビューを継続し、根拠のない再実行は起動前に拒否する',async t=>{
+  const {lab,cwd,args,services}=await fixture(t);
+  let launched=0;
+  const run=services.runRole;
+  services.runRole=async(lab,r)=>{
+    assert.equal(r.deadline,null);
+    assert.equal(r.idleMs,30*60000);
+    launched++;
+    const result=await run(lab,r);
+    return {...result,verified:launched>2};
+  };
+  assert.equal((await checkWork(lab,args,services)).ok,false);
+  await assert.rejects(checkWork(lab,{...args,attemptId:'rename'},services),/progress/);
+  assert.equal(launched,2);
+  for (let i=1;i<=3;i++) {
+    writeFileSync(path.join(cwd,'src/csv.mjs'),'// updated fixture '+i);
+    assert.equal((await checkWork(lab,{...args,attemptId:'fix'+i},services)).ok,true);
+  }
+  assert.equal(launched,8);
+  const ledger=JSON.parse(readFileSync(path.join(lab.root,'control/test/work/daily/work.json'),'utf8'));
+  assert.equal(ledger.attempts.length,8);
+  assert.equal(ledger.attempts[0].state,'failed');
+  assert.equal(new Set(ledger.attempts.map(a=>a.progress)).size,4);
+});
+test('必須入力の範囲漏れと検査後のCSV変更で完了を拒否',async t=>{
+  const {lab,cwd,args,services}=await fixture(t);
+  await assert.rejects(checkWork(lab,{...args,scope:['src/view.mjs']},services),/scope must cover/);
+  const original=services.runRole;services.runRole=async(lab,q)=>{
+    if(q.role==='harness-qa')writeFileSync(path.join(cwd,'src/csv.mjs'),'// synthetic change');
+    return original(lab,q);
+  };
+  assert.equal((await checkWork(lab,args,services)).status,'未完了・判断待ち');
+});
+test('Gitに触る前にリンクを拒否、余分な書き込み先・未回収のCLIを封鎖',async t=>{
+  const {lab,cwd}=await fixture(t);
+  const linked=path.join(lab.root,'jobs','linked');
+  symlinkSync(lab.root,linked,process.platform==='win32'?'junction':'dir');
+  assert.throws(()=>jobRoot(lab,linked),/linked/);
+  const policy={type:'workspaceWrite',excludeTmpdirEnvVar:true,excludeSlashTmp:true,writableRoots:[cwd]};
+  assert.ok(verifyWriteRoots(policy,cwd));assert.equal(verifyWriteRoots({...policy,writableRoots:[lab.root]},cwd),false);
+  assert.equal(verifyWriteRoots({...policy,excludeTmpdirEnvVar:false},cwd),false);
+  writeFileSync(path.join(lab.root,'control/cleanup-blocked.json'),'{}');
+  assert.throws(()=>jobRoot(lab,cwd),/cleanup/);
+});

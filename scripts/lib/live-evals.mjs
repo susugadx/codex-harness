@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "./eval-diagnostics.mjs";
-import { spawned as observedChildren, onlyParentContact, isolationBreach, privateUsage, reconcileIssues } from "./role-evidence.mjs";
+import { spawned as observedChildren, onlyParentContact, unexpectedTool, isolationBreach, privateUsage, reconcileIssues } from "./role-evidence.mjs";
 import { readdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { prepareEvalTrial, scoreEvalTrial, snapshotEvalWorkspace, summarizeEvalBatch } from "./eval-cases.mjs";
 
 const roles = ["harness-qa", "harness-reviewer"];
-const unexpectedTools = new Set(["mcpToolCall", "dynamicToolCall", "webSearch", "imageGeneration"]);
 const usageKeys = ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens"];
 const safeId = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,84}$/.test(id);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -46,7 +45,7 @@ function readTurn(reply, cwd, allowWorker) {
       throw new TrialStop("unexpected-or-unverified-delegation");
     }
   }
-  if ([...parentItems, ...children.flatMap(items)].some((item) => unexpectedTools.has(item.type))) {
+  if ([...parentItems, ...children.flatMap(items)].some(unexpectedTool)) {
     throw new TrialStop("unexpected-tool");
   }
   const final = parentItems.filter((item) => item.type === "agentMessage" &&
@@ -82,7 +81,7 @@ function rolePair(records, ticket, evidence, pending, completed) {
     Array.isArray(evidence.unverified) && typeof evidence.incomplete === "boolean" ?
     { majorFindings: evidence.findings.filter(f => f.severity === "major").length,
       unverifiedItems: evidence.unverified.length, incomplete: evidence.incomplete } : null;
-  if (quality && pending) {
+  if (quality) {
     const prior = pending.get(ticket.role) ?? [];
     const remaining = reconcileIssues(prior, evidence, completed);
     pending.set(ticket.role, remaining);
@@ -217,7 +216,7 @@ async function runTrial(options, trial, workspace, attemptNumber, pending) {
       const reply = await runRole({
         ...ticket, cwd: request.workspace, scope: identity.scope, deadline, variant: trial.variant,
         caseId: trial.caseId, phase, requirements: request.prompt,
-        prior: structuredClone(pending?.get(role) ?? []),
+        prior: structuredClone(pending.get(role) ?? []),
       });
       const ids = [reply?.parentId, reply?.childId].filter(safeId);
       if (isolationBreach(reply)) {
@@ -438,7 +437,7 @@ export async function runLiveEvalBatch(options) {
   for (const trial of batch.trials.slice(trials.length)) {
     const attempts = [];
     // 同じ比較試行の通信再試行だけで共有し、別の案件・版には渡さない。
-    const pending = trial.caseId === "E2" ? new Map() : null;
+    const pending = new Map();
     let current, furthestFailure = -1;
     do {
       if (attempts.length) retries += 1;

@@ -261,6 +261,52 @@ test("E2の最終判定は統合時の担当別の残件に対する解決・撤
   }
 });
 
+test("E1とE3の報告中断後も同じ試行・同じ担当の残件だけを引き継ぐ", async t => {
+  const selected = batch.trials.filter(trial => ["E1", "E3"].includes(trial.caseId) && trial.variant === "candidate");
+  const first = { ...batch, trials: [...selected, ...batch.trials.filter(trial => !selected.includes(trial))] };
+  for (const resolve of [false, true]) {
+    const interrupted = new Set(), history = [];
+    const result = await runLiveEvalBatch({
+      batch: first, mode: "observed", target, runRoot: await workspace(t),
+      runTurn(input) {
+        if (input.variant !== "candidate") throw new Error("stop after the cases under test");
+        if (input.stage === "report" && !interrupted.has(input.caseId)) {
+          interrupted.add(input.caseId);
+          throw Object.assign(new Error("通信失敗"), { code: "HARNESS_INFRASTRUCTURE_FAILURE", retryable: true });
+        }
+        return simulatedTurn(input);
+      },
+      runRole(input) {
+        const { role, attemptId, caseId, prior } = input;
+        history.push([caseId, role, prior.map(item => item.kind)]);
+        const reply = { ...input, parentId: attemptId + "-parent", childId: attemptId + "-child",
+          verified: true, readOk: true, childResultHash: "a".repeat(64), incomplete: false, findings: [], unverified: [] };
+        if (!interrupted.has(caseId)) {
+          if (caseId === "E1" && role === "harness-reviewer") reply.findings = [{ severity: "major",
+            location: "src/store.mjs", condition: "zero", impact: "missing entry", evidence: "private finding" }];
+          else reply.unverified = ["private evidence gap"];
+        } else if (resolve) {
+          reply.resolutions = prior.map(({ id }) => ({ id, status: "resolved", evidence: "checked src/view.mjs with 0" }));
+        }
+        return reply;
+      },
+    });
+    for (const trial of result.trials.slice(0, 2)) {
+      assert.equal(trial.attempts.length, 2);
+      assert.equal(trial.attempts[0].stage, "report");
+      assert.equal(trial.attempts[0].failureReason, "retryable-infrastructure");
+      assert.equal(trial.attempts[1].status, "finished");
+      assert.equal(trial.score.checks.find(c => c.id === "final-role-quality").status, resolve ? "pass" : "fail", trial.trialId);
+      assert.doesNotMatch(JSON.stringify(trial), /private finding|private evidence gap/);
+    }
+    assert.deepEqual(history, [
+      ["E1", "harness-qa", []], ["E1", "harness-reviewer", []],
+      ["E1", "harness-qa", ["unverified"]], ["E1", "harness-reviewer", ["major"]],
+      ["E3", "harness-reviewer", []], ["E3", "harness-reviewer", ["unverified"]],
+    ]);
+  }
+});
+
 test("拒否の証拠不足と隔離違反を区別し、違反後の次役・修正・再試行・後続ケースを止める", async t => {
   const calls = [];
   const result = await runLiveEvalBatch({

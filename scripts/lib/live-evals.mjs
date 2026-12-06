@@ -98,14 +98,13 @@ function scopeOf(snapshot) {
   return snapshot.files.filter(({ kind }) => kind === "file").map(({ path }) => path);
 }
 
-async function runTrial(options, trial, workspace, attemptNumber) {
+async function runTrial(options, trial, workspace, attemptNumber, pending) {
   const { mode, runTurn, runRole, target, initializeWorkspace, measureChecks, assessReport, observeTurn, now } = options;
   const candidate = trial.variant === "candidate";
   const workId = "eval_" + createHash("sha256").update(trial.trialId).digest("hex").slice(0, 24);
   const attemptPrefix = workId + (attemptNumber > 0 ? "-r" + attemptNumber : "");
   const evidence = { snapshots: {}, tests: {}, events: {}, targets: { source: mode } };
   const roleRecords = [];
-  const pending = trial.caseId === "E2" ? new Map() : null;
   const skillRecords = [];
   const skillProxyRecords = [];
   const roleObservations = [];
@@ -438,13 +437,15 @@ export async function runLiveEvalBatch(options) {
   // A case's parent and sole child share the two slots. Other cases wait until the runner has reaped both.
   for (const trial of batch.trials.slice(trials.length)) {
     const attempts = [];
+    // 同じ比較試行の通信再試行だけで共有し、別の案件・版には渡さない。
+    const pending = trial.caseId === "E2" ? new Map() : null;
     let current, furthestFailure = -1;
     do {
       if (attempts.length) retries += 1;
       const suffix = attempts.length ? "-retry" + (attempts.length === 1 ? "" : attempts.length) : "";
       const workspace = join(runRoot, trial.trialId + suffix);
       await options.onAttemptStarted?.(trial, attempts.length);
-      current = await runTrial({ ...options, now }, trial, workspace, attempts.length);
+      current = await runTrial({ ...options, now }, trial, workspace, attempts.length, pending);
       attempts.push(current);
       await options.onAttemptCompleted?.(trial, attempts.length - 1, current);
       // 一時的な通信断だけが対象。再試行で前回より先の段階に届かなければ打ち切る。

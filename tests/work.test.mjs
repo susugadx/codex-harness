@@ -119,3 +119,19 @@ test('未回収、実装担当の兼任、古い証拠、異常な報告と残�
   for (const r of same.roles) r.findings.push({severity:'major',location:'view',condition:'private detail'});
   assert.deepEqual(finish(same).problems,['重大所見 1 件']);
 });
+
+test('依存の修正開始で旧試行とそれを使った後続を失効し、再統合後だけ完了できる',()=>{
+  const e=evidence(), w=e.work;
+  const api={agent:'backend',role:'worker',task:'api',checkout:'back',writes:['api']};
+  const ui={agent:'frontend',role:'worker',task:'ui',checkout:'front',writes:['ui']};
+  reserve(w,{...api,id:'a1'});settle(w,'a1','completed');
+  reserve(w,{...ui,id:'u1',dependsOn:['a1']});settle(w,'u1','completed');
+  const stale=()=>assert.throws(()=>reserve(w,{id:'reader',role:'explorer',agent:'reader',dependsOn:['a1']}),/dependency/);
+  reserve(w,{...api,id:'a2',kind:'fix',progress:sha256('fix')});
+  stale();settle(w,'a2','failed');stale();
+  reserve(w,{...api,id:'a3',kind:'fix',progress:sha256('next')});settle(w,'a3','completed');stale();
+  assert.throws(()=>reserve(w,{id:'reader',role:'explorer',agent:'reader',dependsOn:['u1']}),/dependency/);
+  assert.equal(finish(e).status,'未完了・判断待ち');
+  reserve(w,{...ui,id:'u2',kind:'fix',progress:sha256('integrate'),dependsOn:['a3']});settle(w,'u2','completed');
+  assert.equal(finish(e).status,'技術完了・受け入れ待ち');
+});

@@ -22,6 +22,18 @@ export function newWork(workId, limits = {}, now = Date.now()) {
 }
 
 // agent は親が実際の担当に割り当てる一貫した識別子。OS の隔離や本人性の証明は行わない。
+// 予約順に辿る。最新の完了済み試行でも、その入力が更新されていれば無効。
+function currentDependencies(attempts, replacing) {
+  const latest = new Map(attempts.map(a => [a.role + '/' + a.task, a]));
+  if (replacing) latest.delete(replacing);
+  const ready = new Set();
+  for (const a of attempts) {
+    if (latest.get(a.role + '/' + a.task) === a && a.state === 'completed' &&
+        a.dependsOn.every(id => ready.has(id))) ready.add(a.id);
+  }
+  return ready;
+}
+
 export function reserve(work, {
   id, role, agent, task = role, kind = 'initial', writes = [], checkout = 'shared', dependsOn = [], progress, targetId
 }, now = Date.now()) {
@@ -33,7 +45,8 @@ export function reserve(work, {
     throw new Error('unknown role or attempt');
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && (task !== role || !digest(targetId))) throw new Error('review target required');
-  if (!Array.isArray(dependsOn) || !dependsOn.every(dep => attempts.some(a => a.id === dep && a.state === 'completed')))
+  const ready = currentDependencies(attempts, role + '/' + task);
+  if (!Array.isArray(dependsOn) || !dependsOn.every(dep => ready.has(dep)))
     throw new Error('dependency not completed');
   const owners = writes.map(p => relativeName(p).toLowerCase());
   const active = attempts.filter(a => a.state === 'running');
@@ -103,7 +116,8 @@ export function finish({ work, targetId, tests, roles, requiredTests, outstandin
     if (writers.includes(a.role)) used.add(a.agent);
     latest.set(a.role + '/' + a.task, a);
   }
-  for (const a of latest.values()) if (a.state !== 'completed') problems.push('未完了の担当あり');
+  const ready = currentDependencies(work.attempts);
+  for (const a of latest.values()) if (!ready.has(a.id)) problems.push('未完了の担当または古い依存あり');
   const causes = new Set();
   for (const name of checks) {
     const last = latest.get(name + '/' + name);

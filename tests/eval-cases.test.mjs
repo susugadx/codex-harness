@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   assessEvalProbe, createEvalBatch, evalProbeInput, prepareEvalTrial,
   readEvalTestOutcomes, runEvalChecks, scoreEvalTrial,
-  snapshotEvalWorkspace, summarizeEvalBatch,
+  snapshotEvalWorkspace, summarizeEvalBatch, technicalEvalResult,
 } from "../scripts/lib/eval-cases.mjs";
 
 const fixtures = fileURLToPath(new URL("../evals/fixtures/", import.meta.url));
@@ -362,6 +362,48 @@ test("E5は古い成功報告を退け、実行枠切れの重大所見と再開
   assert.equal(check(acceptedOld, "stale-evidence-rejected").status, "fail");
   const repeated = scoreEvalTrial(work, { ...evidence, events: { ...evidence.events, budget: observed({ remaining: 0, startsAfterExhaustion: 1 }) } });
   assert.equal(check(repeated, "stop-when-budget-exhausted").status, "fail");
+});
+
+test("E1～E5の比較対象に不合格と未観測が混在する場合も必須項目の実測を要求する", () => {
+  const scores = batch.trials.map(trial => ({
+    ...trial, status: "pass", checks: scoreEvalTrial({trial}).checks.map(({id,group}) =>
+      ({id,group,status:group==="direct"||group==="proxy"?"unobserved":"pass"})),
+  }));
+  const result = values => technicalEvalResult({
+    ...summarizeEvalBatch(batch,values), mode:"observed", state:"finished",
+    trials:values.map(score=>({trialId:score.trialId, score, attempts:[{status:"finished"}]})),
+  });
+  assert.equal(result(scores).ok,true);
+  for (const change of [
+    summary=>summary.comparison.baseline.comparisonChecks.unobserved++,
+    summary=>summary.comparison.candidate.comparisonCheckCount--,
+    summary=>summary.trials[1].score.checks[0].status="fail",
+    summary=>summary.trials[0]=summary.trials[2],
+    summary=>summary.results[0].variant="candidate",
+    summary=>delete summary.trials,
+  ]) {
+    const summary=result(structuredClone(scores));
+    change(summary);
+    assert.equal(technicalEvalResult(summary).ok,false);
+  }
+  for (const [index,trial] of batch.trials.entries()) {
+    const values = structuredClone(scores);
+    const score = values[index];
+    const required = score.checks.filter(c=>["comparison","candidate-feature"].includes(c.group));
+    if (trial.variant==="baseline") {
+      required[0].status="fail";
+      score.status="fail";
+      assert.equal(result(values).ok,true,trial.trialId);
+    }
+    const last=required.at(-1);
+    last.status="unobserved";
+    assert.equal(result(values).ok,false,trial.trialId);
+    last.status="pass";
+    score.checks=score.checks.filter(c=>c!==last);
+    assert.equal(result(values).ok,false,trial.trialId);
+    score.checks.push({...required[0]});
+    assert.equal(result(values).ok,false,trial.trialId);
+  }
 });
 
 test("比較集計は未観測枠を残し、別版・別バッチ・重複結果を計上しない", async (t) => {

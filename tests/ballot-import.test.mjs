@@ -44,7 +44,8 @@ test('両版の匿名票で全10試行と比較件数を再集計し、初回集
   const protectedFiles = new Map();
   for (const { trialId, caseId, variant } of batch.trials) {
     const trial = { trialId, caseId, variant };
-    let score = { ...trial, status: 'pass', checks: [{ id: 'synthetic', group: 'comparison', status: 'pass' }] };
+    let score = { ...trial, status: 'pass', checks: scoreEvalTrial({ trial }).checks.map(({id,group}) =>
+      ({ id, group, status: 'pass' })) };
     if (caseId === 'E4') {
       const snapshot = { source: 'observed', digest: 'd'.repeat(64), files: [] };
       const skills = { design: 'design-review', 'risk-audit': 'repo-risk-audit', investigation: 'bug-investigation',
@@ -84,6 +85,19 @@ test('両版の匿名票で全10試行と比較件数を再集計し、初回集
   assert.equal(first.status, 'pass');
   const partial = path.join(dir, first.summaryFile);
   protectedFiles.set(partial, readFileSync(partial));
+  // 1依頼の不合格は確定しても、ほかの3依頼を未採点のまま比較完了にできない。
+  const failed = structuredClone(reviews.baseline);
+  failed.cards[0].criteria[0].status = 'unsupported';
+  writeFileSync(pendingReview, JSON.stringify({ ...failed, cards: failed.cards.slice(0,1) }), 'utf8');
+  const mixed = assessBallot({ root }, 'ac', 'ac-E4-baseline');
+  assert.equal(mixed.status, 'fail');
+  assert.equal(mixed.checks.filter(c=>c.group==='comparison' && c.status==='unobserved').length, 3);
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.technicalStatus, '未完了・判断待ち');
+  writeFileSync(pendingReview, JSON.stringify(failed), 'utf8');
+  const observedFailure = assessBallot({ root }, 'ac', 'ac-E4-baseline');
+  assert.equal(observedFailure.status, 'fail');
+  assert.equal(observedFailure.ok, true);
   writeFileSync(pendingReview, JSON.stringify(reviews.baseline), 'utf8');
   const complete = assessBallot({ root }, 'ac', 'ac-E4-baseline');
   const final = JSON.parse(readFileSync(path.join(dir, complete.summaryFile)));

@@ -509,11 +509,43 @@ export function scoreEvalTrial(prepared, evidence = {}) {
   return { trialId, caseId, variant, status: requiredStatus(checks), checks };
 }
 
+// 試行の表示では既知の不合格を優先する。完了時はそれとは別に、現行の必須項目が
+// すべて観測されたことを実測明細で照合する。E4 の direct / proxy は代替関係にある。
+function observedVariant(summary, variant) {
+  let pass = 0, fail = 0;
+  for (const caseId of caseIds) {
+    const trialId = [summary.batchId, caseId, variant].join("-");
+    const row = summary.results.find(r => r?.trialId === trialId);
+    const score = summary.trials.find(t => t?.trialId === trialId)?.score;
+    if (row?.caseId !== caseId || row.variant !== variant || score?.trialId !== trialId ||
+        score.caseId !== caseId || score.variant !== variant || score.status !== row.status ||
+        !Array.isArray(score.checks) || !["pass", "fail"].includes(row.status) ||
+        (variant === "candidate" && row.status !== "pass")) return false;
+    const actual = new Map(score.checks.map(c => [c?.id, c]));
+    if (actual.size !== score.checks.length) return false;
+    for (const {id, group} of scoreEvalTrial({trial:row}).checks) {
+      if (group !== "comparison" && group !== "candidate-feature") continue;
+      const check = actual.get(id);
+      if (check?.group !== group || !["pass", "fail"].includes(check.status) ||
+          (check.status === "fail" && row.status !== "fail")) return false;
+      if (group === "comparison") {
+        if (check.status === "pass") pass++;
+        else fail++;
+      }
+    }
+  }
+  const totals = summary.comparison?.[variant];
+  return totals?.comparisonCheckCount === pass + fail && totals.comparisonChecks?.pass === pass &&
+    totals.comparisonChecks.fail === fail && totals.comparisonChecks.unobserved === 0;
+}
+
 export function technicalEvalResult(summary) {
-  const candidate = summary.results.filter(r => r.variant === "candidate");
-  const baseline = summary.results.filter(r => r.variant === "baseline");
-  const ok = summary.mode === "observed" && summary.state === "finished" && candidate.length === 5 &&
-    candidate.every(r => r.status === "pass") && baseline.length === 5 && baseline.every(r => ["pass", "fail"].includes(r.status));
+  const count = caseIds.length * variants.length;
+  const ok = summary.mode === "observed" && summary.state === "finished" &&
+    typeof summary.batchId === "string" && token.test(summary.batchId) &&
+    Array.isArray(summary.results) && summary.results.length === count &&
+    Array.isArray(summary.trials) && summary.trials.length === count &&
+    variants.every(variant => observedVariant(summary, variant));
   return { ...summary, ok, technicalStatus: ok ? "技術完了・受け入れ待ち" : "未完了・判断待ち" };
 }
 

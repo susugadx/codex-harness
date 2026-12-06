@@ -25,6 +25,15 @@ test('比較の補足は採点項目、観測の有無、定義済みの停止�
   for(const row of complete.details)for(const check of row.checks)check.status='pass';
   for(const variant of Object.values(complete.comparison))variant.comparisonChecks={pass:27,fail:0,unobserved:0};
   assert.equal(evaluation(complete,true).rows.length,10);
+  const mixed=structuredClone(complete);
+  mixed.rows[0].status='fail';
+  mixed.details[0].checks[0].status='fail';
+  mixed.comparison.baseline.comparisonChecks={pass:26,fail:1,unobserved:0};
+  assert.equal(evaluation(mixed,true).rows[0].status,'fail');
+  mixed.details[0].checks[1].status='unobserved';
+  mixed.comparison.baseline.comparisonChecks={pass:25,fail:1,unobserved:1};
+  assert.throws(()=>evaluation(mixed,true));
+  assert.equal(evaluation(mixed,false).comparison.baseline.unobserved,1);
   const legacy=structuredClone(complete);
   delete legacy.details;
   assert.throws(()=>evaluation(legacy,true));

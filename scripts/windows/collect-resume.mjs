@@ -49,6 +49,7 @@ export function evaluation(data,done){
       if(entry.group==='comparison')totals[variant][outcome]++;
       if(['comparison','candidate-feature'].includes(entry.group))required.push(outcome);
     }
+    if(done)check(!required.includes('unobserved'));
     if(details?.[i]&&data.metrics[i].at(-1)?.state==='finished')
       check(status===(required.includes('fail')?'fail':required.includes('unobserved')?'unobserved':'pass'));
     return {caseId,variant,status};

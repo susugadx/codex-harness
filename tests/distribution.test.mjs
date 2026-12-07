@@ -144,7 +144,9 @@ async function hold(script) {
 
 test('production manifest inventories 29 skills, policy, two roles and their provenance', () => {
   const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.2.0');
+  for (const id of ['windows', 'goal-plan-author'])
+    assert.equal(manifest.artifacts.find(a => a.id === id).origin, 'harnessRelease');
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.origins.cloudflare.revision, '60147cbb773649eadca89cee92b4e0caf02234b4');
   assert.equal(manifest.origins.cloudflare.license, 'Apache-2.0');

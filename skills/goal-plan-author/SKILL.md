@@ -47,7 +47,7 @@ docs/dev/<feature>-master-plan.md
 - 何を実装しないのか
 - どの repository / package / product surface に効くのか
 - Goal で完了とみなす条件
-- commit / push / PR を Goal に含めるか
+- 実装依頼に適用される承認範囲と本人の制限（commit / push / PR / 条件付きマージ等）
 
 未確定点が多くても、計画書作成を止めすぎない。
 不明点は `Open decisions` に分け、決まっている契約と混ぜない。
@@ -114,7 +114,7 @@ Goal に貼る短い文は `references/goal-handoff-template.md` を使う。
 - 安全契約を弱めないこと
 - 実装者に委ねる命名・配置判断
 - 完了報告の項目
-- commit / push はユーザー指示に従うこと
+- 実装時の Git 操作は本人の制限と適用される承認規約に従うこと
 
 ### 8. 実装後の確認と構造整理の条件を決める
 

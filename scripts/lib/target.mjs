@@ -21,7 +21,7 @@ function git(root, args) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
   env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
   env.GIT_CONFIG_NOSYSTEM = '1';
-  const output = execFileSync(gitExe, ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
+  const output = execFileSync(gitExe, ['--no-replace-objects', '--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
     { cwd:root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output);
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "textExtensions": [
     ".md",
     ".yaml",
@@ -28,7 +28,7 @@
     {
       "kind": "policy",
       "id": "windows",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "AGENTS.md"
       ],
@@ -474,7 +474,7 @@
     {
       "kind": "skill",
       "id": "goal-plan-author",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md",
         "references/goal-handoff-template.md",

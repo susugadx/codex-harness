@@ -256,5 +256,5 @@ Goal に渡す短い prompt を書く。
 ```text
 /goal Implement <plan-path> end to end.
 
-Treat that file as the source of truth. Re-read it after resume or context compaction. Preserve all global contracts, non-goals, safety gates, and verification requirements. Do not commit or push unless explicitly requested.
+Treat that file as the source of truth. Re-read it after resume or context compaction. Preserve all global contracts, non-goals, safety gates, and verification requirements. Follow the user's scope and applicable approval rules for commits, pushes, pull requests and conditional merges. Planning alone does not authorize implementation.
 ```

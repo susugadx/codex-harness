@@ -100,3 +100,21 @@ test('Linux の Git ルート名の末尾空白を保持する',{skip:process.pl
   writeFileSync(path.join(repo,'input'),'one');
   assert.equal(targetIdentity(repo,['input']).files,1);
 });
+
+test('置換参照を持つ案件でも元コミットから対象を識別する',t=>{
+  const {root,git,put,id}=fixture(t);
+  const commit=()=>{
+    git('add','-A');
+    git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-q','-m','fixture');
+  };
+  commit();
+  put('a.txt','new');
+  commit();
+  const expected=id();
+  // 対照だけで置換を有効にする。呼び出し元の環境や他テストの Git 設定は変更しない。
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)));
+  const control=(...args)=>execFileSync('git',['-C',root,'-c','core.useReplaceRefs=true',...args],{env,stdio:'pipe'});
+  control('replace','HEAD','HEAD^');
+  assert.equal(control('show','HEAD:作業 A/a.txt').toString(),'alpha');
+  assert.equal(id(),expected);
+});

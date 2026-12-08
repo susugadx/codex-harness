@@ -34,6 +34,7 @@ staged / unstaged / untracked をすべて scope に含めてください。
 - 好み、命名、軽微な style、美化だけの設計論は出さない。
 - 疑いだけのものを actionable finding にしない。
 - 検証できない疑いは `unverified / verification needed` に落とす。
+- 確認した要件・既存契約と、指摘が成立する操作・影響・根拠を分けて示す。契約違反は親の採否にかかわらず報告し、未確認の疑いと追加保証の提案は区別する。
 - 同じ原因の指摘は対象範囲内でまとめる。
 - top 3 findings で探索を打ち切らない。
 - internal scratch notes や途中思考を出さない。final output だけ出す。

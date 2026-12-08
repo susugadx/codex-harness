@@ -1,4 +1,4 @@
-"""Run the pinned upstream validator and verify the two local role definitions."""
+"""Run the pinned upstream validator and verify the four local role definitions."""
 import hashlib
 import json
 import sys
@@ -53,12 +53,12 @@ def validate():
         result = runner.invoke(main, ["validate", str(bad)])
         if result.exit_code != 1 or "match" not in result.output.lower():
             raise ValueError("negative control did not fail as expected")
-    for role in ("harness-qa", "harness-reviewer"):
+    for role in ("harness-qa", "harness-reviewer", "harness-worker", "harness-investigator"):
         data = tomllib.loads((ROOT / f"agents/{role}.toml").read_text(encoding="utf-8"))
         if (set(data) != {"name", "description", "developer_instructions"} or data["name"] != role
                 or not all(isinstance(v, str) and v.strip() for v in data.values())):
             raise ValueError(f"invalid role {role}")
-    print(f"Skills {normal} passed, {exceptions} pinned upstream exception; negative control detected; 2 roles validated")
+    print(f"Skills {normal} passed, {exceptions} pinned upstream exception; negative control detected; 4 roles validated")
 
 
 if __name__ == "__main__":

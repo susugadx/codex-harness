@@ -20,6 +20,8 @@ const policy = '.codex/AGENTS.md';
 const skill = '.agents/skills/example-skill/SKILL.md';
 const qa = '.codex/agents/harness-qa.toml';
 const reviewer = '.codex/agents/harness-reviewer.toml';
+const worker = '.codex/agents/harness-worker.toml';
+const investigator = '.codex/agents/harness-investigator.toml';
 const stateFile = 'backups/harness-sync/state.json';
 const roleText = (name) => `name = '${name}'\ndescription = 'fixture'\ndeveloper_instructions = 'Read the fixture.'\n`;
 
@@ -142,9 +144,9 @@ async function hold(script) {
   }
 }
 
-test('production manifest inventories 29 skills, policy, two roles and their provenance', () => {
+test('production manifest inventories 29 skills, policy, four roles and their provenance', () => {
   const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.3.0');
   for (const id of ['windows', 'goal-plan-author'])
     assert.equal(manifest.artifacts.find(a => a.id === id).origin, 'harnessRelease');
   assert.equal(manifest.schemaVersion, 1);
@@ -164,7 +166,8 @@ test('production manifest inventories 29 skills, policy, two roles and their pro
   assert.equal(policyFiles[0].sourceRoot, 'policy/windows');
   assert.deepEqual(policyFiles[0].files, ['AGENTS.md']);
   const roles = manifest.artifacts.filter(({ kind }) => kind === 'role');
-  assert.deepEqual(roles.map(({ id }) => id).sort(), ['harness-qa', 'harness-reviewer']);
+  assert.deepEqual(roles.map(({ id }) => id).sort(),
+    ['harness-investigator', 'harness-qa', 'harness-reviewer', 'harness-worker']);
   for (const { sourceRoot, files, origin } of manifest.artifacts) {
     assert.ok(manifest.origins[origin]);
     for (const file of files) assert.ok(statSync(path.join(repository, sourceRoot, file)).isFile());
@@ -186,24 +189,55 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   const plan = succeeded(run(f));
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
-  assert.equal(plan.files.length, 389);
+  assert.equal(plan.files.length, 391);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
   assert.equal(existsSync(path.join(f.destination, 'backups')), false);
   rejected(run(f, ['-Mode', 'Verify']), 'OutOfDate');
 
-  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 389);
+  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 391);
   const verify = succeeded(run(f, ['-Mode', 'Verify']));
   assert.equal(verify.skillEntrypoints.length, 29);
-  assert.deepEqual(verify.roleFiles, [qa, reviewer]);
+  assert.deepEqual(verify.roleFiles.sort(), [investigator, qa, reviewer, worker]);
   assert.ok(verify.files.every(({ sourceSha256, destinationSha256 }) => sourceSha256 === destinationSha256));
   const applied = snapshot(f.destination);
   assert.equal(succeeded(run(f, ['-Mode', 'Apply'])).writes, 0);
   assert.deepEqual(snapshot(f.destination), applied);
-  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 389);
+  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 391);
   for (const [name, file] of Object.entries(before)) assert.deepEqual(snapshot(f.destination)[name], file);
   assert.deepEqual(Object.keys(snapshot(f.destination)).sort(), [...Object.keys(before), path.normalize(stateFile)].sort());
   assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).status, 'NothingToRestore');
+});
+
+test('two-role installation upgrades to four and restores exact previous bytes', (t) => {
+  const f = fixture(t);
+  f.manifest.version = '0.2.0';
+  f.save();
+  const old = roleText('harness-qa').replaceAll('\n', '\r\n');
+  put(f.destination, qa, old);
+  succeeded(run(f, ['-Mode', 'Apply']));
+  const release = JSON.parse(get(repository, 'distribution/manifest.json'));
+  f.manifest.version = release.version;
+  for (const role of release.artifacts.filter(a => a.kind === 'role')) {
+    if (!f.manifest.artifacts.some(a => a.id === role.id)) {
+      f.manifest.artifacts.push({ ...role, origin: 'internal' });
+    }
+    const file = path.join(role.sourceRoot, role.files[0]);
+    put(f.source, file, get(repository, file));
+  }
+  f.save();
+  put(f.destination, worker, 'manual');
+  const before = snapshot(f.destination);
+  rejected(run(f, ['-Mode', 'Apply']), 'Conflict');
+  assert.deepEqual(snapshot(f.destination), before);
+  rmSync(path.join(f.destination, worker));
+  const plan = succeeded(run(f));
+  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 4);
+  assert.deepEqual(succeeded(run(f, ['-Mode', 'Verify'])).roleFiles.sort(), [investigator, qa, reviewer, worker]);
+  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 4);
+  assert.equal(get(f.destination, qa), old);
+  assert.equal(get(f.destination, reviewer), roleText('harness-reviewer'));
+  for (const file of [worker, investigator]) assert.equal(existsSync(path.join(f.destination, file)), false);
 });
 
 test('initial conflicts permit zero writes and Apply checks prior plan digest for source and destination drift', (t) => {

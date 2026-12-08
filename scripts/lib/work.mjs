@@ -1,4 +1,5 @@
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { relativeName } from './target.mjs';
@@ -184,7 +185,84 @@ export function updateLedger(directory, change) {
   } finally { rmSync(next,{force:true}); closeSync(fd); rmSync(lock); }
 }
 
-export function finish({ work, targetId, tests, roles, requiredTests, outstanding = [] }) {
+const hasText = value => typeof value === 'string' && value.trim().length > 0;
+
+function findingKey(ref, workId, targetId) {
+  if (ref?.workId === workId && ref.targetId === targetId && validId(ref?.attemptId) &&
+      Number.isSafeInteger(ref.number) && ref.number > 0) return ref.attemptId + ':' + ref.number;
+}
+
+function checkDispositions(dispositions, workId, targetId, findings, independentAgents, problems) {
+  const summary = { total: findings.size, nonBlocking: 0, deferred: 0, accepted: 0 };
+  if (!Array.isArray(dispositions)) {
+    problems.push('所見の処置一覧が不正');
+    return summary;
+  }
+  const records = new Map();
+  for (const d of dispositions) {
+    const key = findingKey(d?.finding, workId, targetId);
+    if (!findings.has(key)) {
+      problems.push('処置に別対象または不明な所見の参照あり');
+      continue;
+    }
+    if (records.has(key)) {
+      problems.push('所見 ' + key + ' の処置が重複');
+      records.set(key, null);
+    } else {
+      records.set(key, d);
+    }
+  }
+
+  const valid = new Map();
+  for (const [key, severity] of findings) {
+    if (!records.has(key)) {
+      problems.push('所見 ' + key + ' の処置なし');
+      continue;
+    }
+    const d = records.get(key);
+    if (!d) continue;
+    if (d.status !== 'non-blocking' || !['refute', 'duplicate', 'defer', 'accept'].includes(d.action) ||
+        ![d.requirement, d.condition, d.impact, d.evidence, d.decidedBy].every(hasText) ||
+        (d.action === 'accept' && !hasText(d.remainingImpact))) {
+      problems.push('所見 ' + key + ' の非ブロッカー判断または根拠が不足');
+      continue;
+    }
+    const { confirmation: c, ...decision } = d;
+    if (severity === 'major' || d.action === 'accept' || c !== undefined) {
+      if (c?.confirmed !== true || !isDeepStrictEqual(c.decision, decision) ||
+          !independentAgents.has(c.attemptId) || independentAgents.get(c.attemptId) !== c.agent ||
+          c.agent === d.decidedBy.trim() || !hasText(c.evidence)) {
+        problems.push('所見 ' + key + ' の有効な独立確認なし');
+        continue;
+      }
+    }
+    valid.set(key, d);
+  }
+
+  for (const [key, d] of valid) {
+    if (d.action === 'duplicate') {
+      // 非重複の有効な処置に直接結ぶ。連鎖や循環は採用しない。
+      const original = valid.get(findingKey(d.duplicateOf, workId, targetId));
+      if (!original || original.action === 'duplicate') {
+        problems.push('所見 ' + key + ' の重複先に有効な処置なし');
+        continue;
+      }
+      if (d.confirmation) {
+        const { confirmation, ...originalDecision } = original;
+        if (!isDeepStrictEqual(d.confirmation.originalDecision, originalDecision)) {
+          problems.push('所見 ' + key + ' の重複先の処置に独立確認なし');
+          continue;
+        }
+      }
+    }
+    summary.nonBlocking++;
+    if (d.action === 'defer') summary.deferred++;
+    if (d.action === 'accept') summary.accepted++;
+  }
+  return summary;
+}
+
+export function finish({ work, targetId, tests, roles, requiredTests, outstanding = [], findingDispositions }) {
   const problems = [...outstanding];
   if (!digest(targetId)) problems.push('対象未特定');
   if (!Array.isArray(requiredTests) || !requiredTests.length || !Array.isArray(tests) ||
@@ -206,6 +284,8 @@ export function finish({ work, targetId, tests, roles, requiredTests, outstandin
   const ready = currentDependencies(work.attempts, latest, targetId);
   for (const a of latest.values()) if (!ready.has(a.id)) problems.push('未完了の担当または古い依存あり');
   const causes = new Set();
+  const findings = new Map();
+  const independentAgents = new Map();
   for (const name of checks) {
     // 追加の分担検査で必須の全体検査を置き換えない。
     if (!latest.has(name + '/' + name)) problems.push(name + ' の有効な独立証拠なし');
@@ -215,23 +295,39 @@ export function finish({ work, targetId, tests, roles, requiredTests, outstandin
     if (!checks.includes(name)) continue;
     const replies = Array.isArray(roles) ? roles.filter(r => r?.attemptId === last.id) : [];
     const r = replies[0];
-    if (last.state !== 'completed' || last.targetId !== targetId || replies.length !== 1 ||
+    // 所見の帰属と、独立検査として採用できるかは別々に照合する。
+    if (last.targetId !== targetId || replies.length !== 1 ||
         r?.verified !== true || r.readOk !== true || r.workId !== work.workId ||
-        r.role !== name || r.targetId !== targetId || r.agent !== last.agent || used.has(r.agent)) {
+        r.role !== name || r.targetId !== targetId || r.agent !== last.agent) {
+      problems.push(name + ' の有効な独立証拠なし'); continue;
+    }
+    let complete = r.incomplete === false && Array.isArray(r.findings);
+    const entries = Array.isArray(r.findings) ? r.findings.entries() : [];
+    for (const [index, f] of entries) {
+      if (!['major','minor'].includes(f?.severity) || ![f.location,f.condition].every(hasText)) {
+        complete = false;
+        continue;
+      }
+      if (findingDispositions !== undefined) findings.set(last.id + ':' + (index + 1), f.severity);
+    }
+    if (last.state !== 'completed' || used.has(r.agent)) {
       problems.push(name + ' の有効な独立証拠なし'); continue;
     }
     used.add(r.agent);
-    if (r.incomplete !== false || !Array.isArray(r.findings) ||
-        r.findings.some(f => !['major','minor'].includes(f?.severity) ||
-          ![f.location,f.condition].every(v => typeof v === 'string' && v.trim()))) {
+    if (!complete) {
       problems.push(name + ' の必須項目未検証'); continue;
     }
-    for (const f of r.findings) if (f.severity === 'major') causes.add(JSON.stringify([f.location,f.condition]));
+    if (findingDispositions === undefined) {
+      for (const f of r.findings) if (f.severity === 'major') causes.add(JSON.stringify([f.location,f.condition]));
+    } else if (ready.has(last.id)) independentAgents.set(last.id, r.agent);
   }
   if (causes.size) problems.push('重大所見 ' + causes.size + ' 件');
+  const findingSummary = findingDispositions === undefined ? undefined :
+    checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems);
   const unique = [...new Set(problems)];
   return { status: unique.length ? '未完了・判断待ち' : '技術完了・受け入れ待ち', problems: unique,
-    resume: unique.length ? '原因・残件を確定し、修正や復旧を確認して必須証拠を取り直す' : null };
+    resume: unique.length ? '原因・残件を確定し、修正や復旧を確認して必須証拠を取り直す' : null,
+    ...(findingSummary && { findingSummary }) };
 }
 
 export function retrospective(observations) {

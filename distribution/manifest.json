@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "textExtensions": [
     ".md",
     ".yaml",
@@ -667,6 +667,24 @@
       "origin": "harnessRelease",
       "files": [
         "harness-reviewer.toml"
+      ],
+      "sourceRoot": "agents"
+    },
+    {
+      "kind": "role",
+      "id": "harness-worker",
+      "origin": "harnessRelease",
+      "files": [
+        "harness-worker.toml"
+      ],
+      "sourceRoot": "agents"
+    },
+    {
+      "kind": "role",
+      "id": "harness-investigator",
+      "origin": "harnessRelease",
+      "files": [
+        "harness-investigator.toml"
       ],
       "sourceRoot": "agents"
     }

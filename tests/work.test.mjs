@@ -56,8 +56,8 @@ test('期限・使用済み枠・失敗を再起動後も保持、作業中のlo
   assert.throws(()=>updateLedger(dir,()=>null));
   assert.equal(JSON.parse(readFileSync(path.join(dir,'work.json'))).attempts.length,1);
 });
-function evidence() {
-  const work=newWork('j',{reviews:1},0), targetId=sha256('final');
+function evidence(targetId = sha256('final')) {
+  const work=newWork('j',{reviews:1},0);
   const roles=['harness-qa','harness-reviewer'].map(role=>{
     reserve(work,{id:role,role,agent:role,targetId},1);settle(work,role,'completed',2);
     return {verified:true,readOk:true,workId:'j',attemptId:role,role,targetId,agent:role,incomplete:false,findings:[]};
@@ -72,6 +72,317 @@ test('終了には最新対象・独立した両担当・必須テストが揃�
     e=>{e.tests[0].count=0;},e=>{e.tests[0].exit=1;},e=>{e.tests[0].source='self';}]){
     const x=evidence();change(x);const result=finish(x);assert.equal(result.status,'未完了・判断待ち');assert.ok(result.resume);
   }
+});
+
+function addFinding(e, role, action = 'refute', severity = 'minor') {
+  const reply = e.roles[role];
+  const number = reply.findings.push({severity, location:'src/view', condition:'特定の入力'});
+  const finding = {workId:e.work.workId, targetId:e.targetId, attemptId:reply.attemptId, number};
+  const record = {finding, action, status:'non-blocking', requirement:'利用経路の既存契約',
+    condition:'事前条件を確認', impact:'影響範囲を確認', evidence:'case-1', decidedBy:'parent'};
+  (e.findingDispositions ??= []).push(record);
+  return record;
+}
+
+function confirmFinding(record, reply, original) {
+  delete record.confirmation;
+  record.confirmation = {decision:structuredClone(record),
+    attemptId:reply.attemptId, agent:reply.agent, confirmed:true, evidence:'supplement-1'};
+  if (original) {
+    const { confirmation, ...decision } = original;
+    record.confirmation.originalDecision = structuredClone(decision);
+  }
+  return record.confirmation;
+}
+
+test('処置入力の省略は旧契約を維持し、明示して所見ゼロならその件数が分かる', () => {
+  const e = evidence();
+  const oldResult = {status:'技術完了・受け入れ待ち', problems:[], resume:null};
+  assert.deepEqual(finish(e), oldResult);
+  assert.deepEqual(finish({...e, findingDispositions:[]}), {
+    ...oldResult, findingSummary:{total:0, nonBlocking:0, deferred:0, accepted:0}
+  });
+  addFinding(e, 0);
+  delete e.findingDispositions;
+  assert.deepEqual(finish(e), oldResult);
+  e.roles[0].findings[0].severity = 'major';
+  assert.deepEqual(finish(e).problems, ['重大所見 1 件']);
+});
+
+test('重大所見の反証と重複整理では独立確認と元所見を保持する', () => {
+  const e = evidence();
+  const original = addFinding(e, 0, 'refute', 'major');
+  const duplicate = addFinding(e, 1, 'duplicate', 'major');
+  duplicate.duplicateOf = {...original.finding};
+  confirmFinding(original, e.roles[1]);
+  const snapshot = structuredClone(e);
+  assert.deepEqual(finish(e).problems, ['所見 harness-reviewer:1 の有効な独立確認なし']);
+  assert.deepEqual(e, snapshot);
+  confirmFinding(duplicate, e.roles[1], original);
+  const confirmed = structuredClone(e);
+  const result = finish(e);
+  assert.equal(result.status, '技術完了・受け入れ待ち');
+  assert.deepEqual(result.findingSummary, {total:2, nonBlocking:2, deferred:0, accepted:0});
+  assert.deepEqual(e, confirmed);
+});
+
+test('重複は処置済みの非重複所見へ直接結び、未処置・未解決・循環を拒否する', () => {
+  const e = evidence();
+  const original = addFinding(e, 0);
+  const duplicate = addFinding(e, 1, 'duplicate');
+  duplicate.duplicateOf = {...original.finding};
+  assert.deepEqual(finish(e).problems, []);
+  for (const change of [
+    records => records.shift(),
+    records => { records[0].status = 'fix-required'; },
+    records => { records[0].evidence = ''; },
+    records => { records[1].duplicateOf.number = 3; },
+    records => { records[1].duplicateOf = records[1].finding; },
+    records => { records[0].action = 'duplicate'; records[0].duplicateOf = records[1].finding; },
+  ]) {
+    const specimen = structuredClone(e);
+    change(specimen.findingDispositions);
+    assert.ok(finish(specimen).problems.includes('所見 harness-reviewer:1 の重複先に有効な処置なし'));
+  }
+  const chained = addFinding(e, 0, 'duplicate');
+  chained.duplicateOf = {...duplicate.finding};
+  assert.deepEqual(finish(e).problems, ['所見 harness-qa:2 の重複先に有効な処置なし']);
+});
+
+test('追加保証の見送りと残存不具合の限定受容を区別し、修正必須と判断待ちは止める', () => {
+  const e = evidence();
+  const deferred = addFinding(e, 0, 'defer');
+  deferred.requirement = '予約時に将来の全検査予算を保証する契約はない';
+  deferred.impact = '予約超過の拒否と終了時の必須検査は維持される';
+  const accepted = addFinding(e, 1, 'accept');
+  accepted.remainingImpact = '補助表示で長い名前の確認に追加操作が必要';
+  assert.deepEqual(finish(e).problems, ['所見 harness-reviewer:1 の有効な独立確認なし']);
+  confirmFinding(accepted, e.roles[0]);
+  const result = finish(e);
+  assert.equal(result.status, '技術完了・受け入れ待ち');
+  assert.deepEqual(result.findingSummary, {total:2, nonBlocking:2, deferred:1, accepted:1});
+  for (const change of [
+    records => { records[0].requirement = '今回の台帳では回数上限を使わない';
+      records[0].status = 'fix-required'; },
+    records => { delete records[1].status; },
+    records => { records[1].status = 'fix-required'; },
+    records => { records[1].status = 'judgment-pending'; },
+    records => { delete records[1].remainingImpact; },
+  ]) {
+    const specimen = structuredClone(e);
+    change(specimen.findingDispositions);
+    assert.equal(finish(specimen).status, '未完了・判断待ち');
+  }
+});
+
+test('全所見の処置を現在の対象と番号に一対一で対応させ、根拠を必須にする', () => {
+  const e = evidence();
+  addFinding(e, 0);
+  assert.deepEqual(finish(e).problems, []);
+  for (const change of [
+    s => { s.findingDispositions = []; },
+    s => { s.findingDispositions = null; },
+    s => { s.findingDispositions = new Array(1); },
+    (s, d) => { d.finding.targetId = sha256('別対象'); },
+    (s, d) => { d.finding.attemptId = 'unknown'; },
+    (s, d) => { d.finding.number = 2; },
+    (s, d) => { d.finding.number = 0; },
+    (s, d) => { d.finding.number = '1'; },
+    (s, d) => { s.findingDispositions.push({...d, action:'defer'}); },
+    (s, d) => { d.action = 'unknown'; },
+    ...['requirement', 'condition', 'impact', 'evidence', 'decidedBy'].map(field => (s, d) => { d[field] = ' '; }),
+  ]) {
+    const specimen = structuredClone(e);
+    change(specimen, specimen.findingDispositions[0]);
+    assert.equal(finish(specimen).status, '未完了・判断待ち');
+  }
+});
+
+test('独立確認の対象・処置・確認者を照合し、同じ対象の古い担当の追補も拒否する', () => {
+  const e = evidence();
+  const record = addFinding(e, 1, 'accept');
+  record.remainingImpact = '補助表示への局所的な影響';
+  confirmFinding(record, e.roles[0]);
+  assert.deepEqual(finish(e).problems, []);
+  for (const change of [
+    (c, d) => { d.decidedBy = ' ' + c.agent + ' '; },
+    c => { c.agent = 'parent'; },
+    c => { c.confirmed = false; },
+    c => { c.evidence = ' '; },
+    c => { c.decision.action = 'defer'; },
+    c => { c.decision.finding.number = 2; },
+    c => { c.decision.finding.targetId = sha256('別対象'); },
+  ]) {
+    const specimen = structuredClone(e);
+    const d = specimen.findingDispositions[0];
+    change(d.confirmation, d);
+    assert.deepEqual(finish(specimen).problems, ['所見 harness-reviewer:1 の有効な独立確認なし']);
+  }
+  const old = e.roles[0];
+  reserve(e.work, {id:'qa-next', role:old.role, agent:old.agent, targetId:e.targetId,
+    kind:'fix', progress:sha256('再検査')});
+  settle(e.work, 'qa-next', 'completed');
+  const next = {...old, attemptId:'qa-next'};
+  e.roles.push(next);
+  assert.deepEqual(finish(e).problems, ['所見 harness-reviewer:1 の有効な独立確認なし']);
+  confirmFinding(record, next);
+  assert.deepEqual(finish(e).problems, []);
+});
+
+test('処置は仕事ごとに照合し、追補後に受容理由や重複先を変えたら再確認を求める', () => {
+  const e = evidence();
+  const accepted = addFinding(e, 0, 'accept');
+  accepted.remainingImpact = '補助画面での追加操作';
+  const other = addFinding(e, 0);
+  const duplicate = addFinding(e, 1, 'duplicate', 'major');
+  duplicate.duplicateOf = {...accepted.finding};
+  confirmFinding(accepted, e.roles[1]);
+  confirmFinding(duplicate, e.roles[1], accepted);
+  assert.deepEqual(finish(JSON.parse(JSON.stringify(e))).problems, []);
+  for (const change of [
+    s => { s.work.workId = 'another'; for (const r of s.roles) r.workId = s.work.workId; },
+    s => { s.findingDispositions[0].remainingImpact = '全画面での追加操作'; },
+    s => { s.findingDispositions[0].evidence = 'case-2'; },
+    s => { s.findingDispositions[2].duplicateOf.number = other.finding.number; },
+  ]) {
+    const specimen = structuredClone(e);
+    change(specimen);
+    assert.equal(finish(specimen).status, '未完了・判断待ち');
+  }
+  accepted.remainingImpact = '補助画面の再表示操作';
+  confirmFinding(accepted, e.roles[1]);
+  assert.equal(finish(e).status, '未完了・判断待ち');
+  confirmFinding(duplicate, e.roles[1], accepted);
+  assert.deepEqual(finish(e).problems, []);
+});
+
+test('重大な重複の追補は、参照先の minor の処置変更でも失効する', () => {
+  const e = evidence();
+  const original = addFinding(e, 0);
+  const duplicate = addFinding(e, 1, 'duplicate', 'major');
+  duplicate.duplicateOf = {...original.finding};
+  confirmFinding(duplicate, e.roles[0]);
+  assert.equal(finish(e).status, '未完了・判断待ち');
+  confirmFinding(duplicate, e.roles[0], original);
+  assert.deepEqual(finish(e).problems, []);
+  original.action = 'defer';
+  assert.equal(finish(e).status, '未完了・判断待ち');
+  confirmFinding(duplicate, e.roles[0], original);
+  assert.deepEqual(finish(e).problems, []);
+});
+
+test('前回のみの未処置所見は親が outstanding に残し、最新の所見ゼロでも停止する', () => {
+  const e = evidence();
+  const old = e.roles[0];
+  old.findings.push({severity:'major', location:'src/view', condition:'再送'});
+  reserve(e.work, {id:'qa-next', role:old.role, agent:old.agent, targetId:e.targetId,
+    kind:'fix', progress:sha256('入力補完')});
+  settle(e.work, 'qa-next', 'completed');
+  e.roles.push({...old, attemptId:'qa-next', findings:[]});
+  e.findingDispositions = [];
+  e.outstanding = ['harness-qa:1 再送の所見が未処置'];
+  assert.equal(finish(e).status, '未完了・判断待ち');
+  assert.deepEqual(finish(e).problems, e.outstanding);
+});
+
+test('未完了や一部不正な応答でも有効な所見の番号を保ち、終了と独立確認は止める', () => {
+  const e = evidence();
+  const qa = e.roles[0];
+  const expected = ['harness-qa の必須項目未検証'];
+  qa.incomplete = true;
+  const record = addFinding(e, 0, 'refute', 'major');
+  confirmFinding(record, e.roles[1]);
+  const result = finish(e);
+  assert.equal(result.status, '未完了・判断待ち');
+  assert.deepEqual(result.problems, expected);
+  assert.equal(result.findingSummary.total, 1);
+  assert.deepEqual(finish({...e, findingDispositions:undefined}).problems, expected);
+  assert.ok(finish({...e, findingDispositions:[]}).problems.includes('所見 harness-qa:1 の処置なし'));
+  qa.incomplete = false;
+  qa.findings.unshift(null);
+  record.finding.number = 2;
+  confirmFinding(record, e.roles[1]);
+  assert.deepEqual(finish(e).problems, expected);
+  confirmFinding(record, qa);
+  assert.ok(finish(e).problems.includes('所見 harness-qa:2 の有効な独立確認なし'));
+});
+
+test('期限超過・失敗・未回収でも帰属を確認できた所見は数え、独立証拠にはしない', () => {
+  for (const state of ['stopped', 'failed', 'running', 'completed']) {
+    const e = evidence();
+    e.work = newWork('j', {minutes:1}, 0);
+    for (const r of e.roles) {
+      reserve(e.work, {id:r.attemptId, role:r.role, agent:r.agent, targetId:e.targetId}, 1);
+    }
+    const [qa, reviewer] = e.roles;
+    settle(e.work, reviewer.attemptId, 'completed', 2);
+    if (state !== 'running') settle(e.work, qa.attemptId, state === 'failed' ? state : 'completed',
+      state === 'stopped' ? e.work.deadline + 1 : e.work.deadline);
+    assert.equal(e.work.attempts[0].state, state);
+    addFinding(e, 0);
+    const major = addFinding(e, 1, 'refute', 'major');
+    confirmFinding(major, qa);
+    const result = finish(e);
+    assert.equal(result.findingSummary.total, 2);
+    assert.equal(result.findingSummary.nonBlocking, state === 'completed' ? 2 : 1);
+    assert.equal(result.status, state === 'completed' ? '技術完了・受け入れ待ち' : '未完了・判断待ち');
+    qa.readOk = false;
+    assert.equal(finish(e).findingSummary.total, 1);
+  }
+});
+
+test('採否を記録しても、必須テスト・担当記録・未検証・外部条件の停止は維持する', () => {
+  for (const [change, expected] of [
+    [e => { e.tests[0].exit = 1; }, '最新対象の必須テスト不足'],
+    [e => { e.roles[1].incomplete = true; }, 'harness-reviewer の必須項目未検証'],
+    [e => { e.roles[1].findings.length++; }, 'harness-reviewer の必須項目未検証'],
+    [e => { e.roles[1].targetId = sha256('別対象'); }, 'harness-reviewer の有効な独立証拠なし'],
+    [e => { e.work.attempts[1].agent = e.roles[1].agent = e.roles[0].agent; }, 'harness-reviewer の有効な独立証拠なし'],
+    [e => reserve(e.work, {id:'reader', role:'explorer', agent:'reader'}), '未回収の担当あり'],
+    [e => { e.outstanding = ['最新 HEAD の CI 未達']; }, '最新 HEAD の CI 未達'],
+  ]) {
+    const e = evidence();
+    addFinding(e, 0, 'refute', 'major');
+    confirmFinding(e.findingDispositions[0], e.roles[0]);
+    assert.deepEqual(finish(e).problems, []);
+    change(e);
+    const result = finish(e);
+    assert.equal(result.status, '未完了・判断待ち');
+    assert.ok(result.problems.includes(expected));
+  }
+
+  const e = evidence();
+  e.work = newWork('j');
+  const reader = {role:'explorer', agent:'reader'};
+  reserve(e.work, {...reader, id:'input'});
+  settle(e.work, 'input', 'completed');
+  for (const r of e.roles) {
+    reserve(e.work, {id:r.attemptId, role:r.role, agent:r.agent, targetId:e.targetId,
+      dependsOn:r.role === 'harness-reviewer' ? ['input'] : []});
+    settle(e.work, r.attemptId, 'completed');
+  }
+  confirmFinding(addFinding(e, 0, 'refute', 'major'), e.roles[1]);
+  assert.deepEqual(finish(e).problems, []);
+  reserve(e.work, {...reader, id:'input-next', kind:'fix', progress:sha256('changed')});
+  settle(e.work, 'input-next', 'completed');
+  assert.deepEqual(finish(e).problems, [
+    '未完了の担当または古い依存あり', '所見 harness-qa:1 の有効な独立確認なし'
+  ]);
+});
+
+test('同じ検証対象の証拠で終了し、対象更新後は旧対象の処置を合算しない', () => {
+  const e = evidence();
+  const previous = addFinding(e, 0);
+  assert.deepEqual(finish(e).problems, []);
+  const updated = evidence(sha256('updated'));
+  addFinding(updated, 0);
+  assert.deepEqual(finish({...updated, findingDispositions:[previous]}).problems, [
+    '処置に別対象または不明な所見の参照あり', '所見 harness-qa:1 の処置なし'
+  ]);
+  assert.deepEqual(finish({...updated, findingDispositions:[previous, ...updated.findingDispositions]}).problems,
+    ['処置に別対象または不明な所見の参照あり']);
+  assert.deepEqual(finish(updated).problems, []);
+  assert.deepEqual(finish(e).problems, []);
 });
 test('振り返りは同一の根拠をまとめ、重大な未解決・根拠なしを候補に転じない',()=>{
   const a={cause:'CSV omission',impact:'rework',proposal:'test both consumers',measure:'E2',evidence:['qa:1']};

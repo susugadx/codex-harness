@@ -426,7 +426,7 @@
     {
       "kind": "skill",
       "id": "design-review",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],

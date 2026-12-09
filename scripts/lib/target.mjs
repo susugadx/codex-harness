@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -12,6 +12,50 @@ export function relativeName(name) {
     throw new Error('invalid repository-relative path');
   }
   return name;
+}
+
+const win = process.platform === 'win32';
+
+export class LocalPathError extends Error {}
+
+export function localPath(value, { allowRelative = false } = {}) {
+  if (typeof value !== 'string' || !value.length || (!allowRelative && !path.isAbsolute(value)) ||
+      /[\x00-\x1f]/u.test(value)) {
+    throw new LocalPathError('absolute_local_path_required');
+  }
+  if (win) {
+    const root = path.parse(value).root;
+    const tail = value.slice(root.length);
+    if ((root && !/^[a-z]:[\\/]$/i.test(root)) || /[:*?"<>|]/u.test(tail) ||
+        tail.split(/[\\/]/).some(part => part !== '.' && part !== '..' &&
+          (/[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(part)))) {
+      throw new LocalPathError('absolute_local_path_required');
+    }
+  }
+  return path.resolve(value);
+}
+
+export function unlinkedPath(value, { kind, create = false } = {}) {
+  const file = localPath(value);
+  const root = path.parse(file).root;
+  const parts = file.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+  for (let index = 0; index <= parts.length; index++) {
+    if (index) current = path.join(current, parts[index - 1]);
+    if (create && index && !lstatSync(current, { throwIfNoEntry: false })) {
+      try { mkdirSync(current, { mode: 0o700 }); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    const stat = lstatSync(current);
+    if (stat.isSymbolicLink()) throw new LocalPathError('linked_path');
+    if ((index < parts.length || kind === 'directory') && !stat.isDirectory()) {
+      throw new LocalPathError('directory_required');
+    }
+    if (index === parts.length && kind === 'file' && !stat.isFile()) {
+      throw new LocalPathError('regular_file_required');
+    }
+  }
+  return localPath(realpathSync.native(file));
 }
 
 // Windows では cwd に置かれた git.exe を実行しない。標準の Git for Windows を使う。
@@ -33,12 +77,13 @@ function splitEntry(record) {
 }
 export function checkedFile(root, name) {
   let file = root;
-  for (const part of relativeName(name).split('/')) {
+  const full = path.join(root, relativeName(name));
+  for (const part of name.split('/')) {
     file = path.join(file, part);
     try {
       const entry = lstatSync(file);
       if (entry.isSymbolicLink()) throw new Error('linked target is unverified');
-      if (entry.isFile() && file !== path.join(root,name)) return null;
+      if (!entry.isDirectory() && file !== full) return null;
     } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   }
   const stat = lstatSync(file);
@@ -47,10 +92,66 @@ export function checkedFile(root, name) {
   return file;
 }
 
-// Index and raw worktree bytes have separate identities. A rename includes the old and new names.
-export function targetIdentity(directory, scope) {
+export function worktreeRoot(directory) {
   const root = realpathSync.native(directory);
   if (realpathSync.native(git(root, ['rev-parse', '--show-toplevel']).replace(/\n$/, '')) !== root) throw new Error('expected Git root');
+  return root;
+}
+
+function gitPointer(file, prefix, base, kind) {
+  const checked = unlinkedPath(file, { kind: 'file' });
+  if (lstatSync(checked).size > 8192) throw new Error('invalid Git directory pointer');
+  const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(checked));
+  const value = raw.replace(/\r?\n$/, '');
+  if (!value.startsWith(prefix) || !value.slice(prefix.length)) throw new Error('invalid Git directory pointer');
+  const pointer = value.slice(prefix.length);
+  const absolute = path.isAbsolute(pointer);
+  if (!absolute && path.parse(pointer).root) throw new Error('invalid Git directory pointer');
+  const components = pointer.slice(path.parse(pointer).root.length).split(win ? /[\\/]/ : '/');
+  const dot = part => part === '.' || part === '..';
+  const firstName = absolute ? 0 : components.findIndex(part => !dot(part));
+  // Git handles the original pointer, so lexical normalization must not skip an intervening link.
+  if (firstName >= 0 && components.slice(firstName).some(dot)) throw new Error('invalid Git directory pointer');
+  return unlinkedPath(absolute ? pointer : path.resolve(base, pointer), { kind });
+}
+
+function worktreeStorage(directory) {
+  const root = unlinkedPath(directory, { kind: 'directory' });
+  const marker = unlinkedPath(path.join(root, '.git'));
+  const admin = lstatSync(marker).isDirectory() ? marker : gitPointer(marker, 'gitdir: ', root, 'directory');
+  const commonPointer = path.join(admin, 'commondir');
+  const common = lstatSync(commonPointer, { throwIfNoEntry: false })
+    ? gitPointer(commonPointer, '', admin, 'directory') : admin;
+  if (admin !== common && gitPointer(path.join(admin, 'gitdir'), '', admin, 'file') !== marker) {
+    throw new Error('unregistered Git worktree');
+  }
+  for (const name of ['objects', 'refs']) unlinkedPath(path.join(common, name), { kind: 'directory' });
+  unlinkedPath(path.join(admin, 'HEAD'), { kind: 'file' });
+  for (const optional of [path.join(common, 'config'), path.join(admin, 'config.worktree')]) {
+    if (lstatSync(optional, { throwIfNoEntry: false })) unlinkedPath(optional, { kind: 'file' });
+  }
+  const reported = git(root, ['rev-parse', '--show-toplevel', '--path-format=absolute', '--git-dir', '--git-common-dir']).replace(/\n$/, '').split('\n');
+  if (reported.length !== 3 || reported.some((value, index) =>
+    unlinkedPath(value, { kind: 'directory' }) !== [root, admin, common][index])) {
+    throw new Error('invalid Git administration paths');
+  }
+  return [root, marker, admin, common];
+}
+
+// A worktree can be removed and recreated at the same path and with the same Git registration name.
+export function worktreeIdentity(directory) {
+  const locations = worktreeStorage(directory);
+  const storage = locations.map(value => {
+    const stat = lstatSync(value, { bigint: true });
+    if ((!stat.isDirectory() && !stat.isFile()) || stat.ino === 0n) throw new Error('unverified worktree storage');
+    return [value, stat.dev.toString(), stat.ino.toString(), stat.birthtimeNs.toString()];
+  });
+  return { root: locations[0], id: sha256(JSON.stringify(storage)) };
+}
+
+// Index and raw worktree bytes have separate identities. A rename includes the old and new names.
+export function targetIdentity(directory, scope) {
+  const root = worktreeRoot(directory);
   if (!Array.isArray(scope) || !scope.length) throw new Error('explicit scope required');
   const paths = [...new Set(scope.map(relativeName))].sort();
   let base;

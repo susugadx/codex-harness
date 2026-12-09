@@ -1,12 +1,12 @@
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { relativeName } from './target.mjs';
+import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
 
 const checks = ['harness-qa', 'harness-reviewer'];
 const writers = ['parent', 'worker'];
-const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+export const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const collides = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
@@ -97,7 +97,8 @@ function minimumMissing(attempts, budget, target) {
 }
 
 export function reserve(work, {
-  id, role, agent, task = role, kind = 'initial', writes = [], checkout = 'shared', dependsOn = [], progress, targetId
+  id, role, agent, task = role, kind = 'initial', writes = [], checkout = 'shared', dependsOn = [], progress, targetId,
+  artifactWorktree
 }, now = Date.now()) {
   const { attempts, budget, deadline } = work;
   if (!Number.isSafeInteger(now) || now < work.start || (deadline !== null && now >= deadline)) throw new Error('deadline reached');
@@ -156,6 +157,13 @@ export function reserve(work, {
     const after = minimumMissing([...attempts, attempt], budget, target);
     if (after && after > minimumMissing(attempts, budget)) throw new Error('review limit reached or dependent work limit reached');
   }
+  if (artifactWorktree !== undefined) {
+    if (typeof artifactWorktree !== 'string' || !path.isAbsolute(artifactWorktree))
+      throw new Error('artifact Worktree must be an absolute Git root');
+    const identity = worktreeIdentity(artifactWorktree);
+    attempt.artifactWorktree = identity.root;
+    attempt.artifactWorktreeId = identity.id;
+  }
   attempts.push(attempt);
 }
 
@@ -167,18 +175,29 @@ export function settle(work, id, state, now = Date.now()) {
   a.ended = now;
 }
 
+function resolveLedgerDirectory(directory, { create = false } = {}) {
+  if (typeof directory !== 'string' || !directory.length) throw new TypeError('expected nonempty ledger directory');
+  return unlinkedPath(localPath(directory, { allowRelative: true }), { kind: 'directory', create });
+}
+
+export function readLedger(directory) {
+  let root;
+  try { root = resolveLedgerDirectory(directory); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const file = path.join(root, 'work.json');
+  const stat = lstatSync(file,{throwIfNoEntry:false});
+  if (stat && !stat.isFile()) throw new Error('expected ledger file');
+  return stat ? JSON.parse(readFileSync(file,'utf8')) : null;
+}
+
 // 親が管理する専用ディレクトリ。古いロックは先行処理の終了を確認してから手動で回収する。
 export function updateLedger(directory, change) {
-  mkdirSync(directory,{ recursive: true, mode: 0o700 });
-  if (!lstatSync(directory).isDirectory()) throw new Error('expected ledger directory');
+  directory = resolveLedgerDirectory(directory, { create: true });
   const lock = path.join(directory,'parent.lock'), file = path.join(directory,'work.json');
   const fd = openSync(lock,'wx');
   const next = file + '.' + randomUUID();
   try {
-    const stat = lstatSync(file,{throwIfNoEntry:false});
-    if (stat && !stat.isFile()) throw new Error('expected ledger file');
-    const old = stat ? JSON.parse(readFileSync(file,'utf8')) : null;
-    const updated = change(old);
+    const updated = change(readLedger(directory));
     writeFileSync(next, JSON.stringify(updated,null,2),{flag:'wx',flush:true,mode:0o600});
     renameSync(next,file);
     return updated;

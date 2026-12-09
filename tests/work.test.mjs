@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync,writeFileSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -56,6 +57,45 @@ test('期限・使用済み枠・失敗を再起動後も保持、作業中のlo
   assert.throws(()=>updateLedger(dir,()=>null));
   assert.equal(JSON.parse(readFileSync(path.join(dir,'work.json'))).attempts.length,1);
 });
+
+test('空の台帳パスでは cwd を使わず、相対パスと既存の台帳を使える', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'harness-ledger-path-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const module = new URL('../scripts/lib/work.mjs', import.meta.url).href;
+  const verify = [
+    "import assert from 'node:assert/strict';",
+    "import { readdirSync, writeFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    "const { newWork, readLedger, updateLedger } = await import(process.argv[1]);",
+    "let changed = false;",
+    "for (const invalid of ['', undefined, null, 7]) {",
+    "  assert.throws(() => updateLedger(invalid, () => { changed = true; return newWork('unexpected'); }), /nonempty ledger directory/);",
+    "  assert.throws(() => readLedger(invalid), /nonempty ledger directory/);",
+    "}",
+    "const components = ['invalid\\u0000', 'invalid\\u001f'];",
+    "if (process.platform === 'win32') components.push('bad:name', 'bad.', 'bad ', 'NUL', 'bad?');",
+    "for (const component of components) {",
+    "  const relative = component + path.sep + '..';",
+    "  for (const invalid of [relative, process.cwd() + path.sep + relative]) {",
+    "    assert.throws(() => updateLedger(invalid, () => { changed = true; return newWork('unexpected'); }), /absolute_local_path_required/);",
+    "    assert.throws(() => readLedger(invalid), /absolute_local_path_required/);",
+    "  }",
+    "}",
+    "assert.equal(changed, false);",
+    "assert.deepEqual(readdirSync('.'), []);",
+    "writeFileSync('work.json', JSON.stringify(newWork('current-directory')));",
+    "assert.throws(() => readLedger(''), /nonempty ledger directory/);",
+    "const relative = path.join('private', 'ledger');",
+    "assert.equal(readLedger(relative), null);",
+    "const expected = newWork('relative');",
+    "updateLedger(relative, old => { assert.equal(old, null); return expected; });",
+    "assert.deepEqual(readLedger(relative), expected);",
+    "updateLedger(path.resolve(relative), old => { assert.deepEqual(old, expected); return newWork('existing'); });",
+    "assert.equal(readLedger(relative).workId, 'existing');"
+  ].join('\n');
+  execFileSync(process.execPath, ['--input-type=module', '-e', verify, module], { cwd: dir, windowsHide: true });
+});
+
 function evidence(targetId = sha256('final')) {
   const work=newWork('j',{reviews:1},0);
   const roles=['harness-qa','harness-reviewer'].map(role=>{

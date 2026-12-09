@@ -1,0 +1,825 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gitExe, sha256 } from '../scripts/lib/target.mjs';
+import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
+
+const script = fileURLToPath(new URL('../scripts/artifact-handoff.mjs', import.meta.url));
+
+function fixture(t) {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'handoff-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ledger = path.join(root, 'private-ledger');
+  const config = path.join(root, 'owner config & relay.json');
+  const exe = realpathSync.native(process.execPath);
+  const repo = path.join(root, 'work & trial');
+  mkdirSync(repo);
+  execFileSync(gitExe, ['init', '-q'], { cwd: repo, windowsHide: true });
+  updateLedger(ledger, previous => {
+    assert.equal(previous, null);
+    const work = newWork('job1');
+    reserve(work, { id: 'trial1', role: 'parent', agent: 'lead', artifactWorktree: repo });
+    reserve(work, { id: 'legacy', role: 'worker', agent: 'helper' });
+    settle(work, 'legacy', 'completed');
+    return work;
+  });
+  const identity = ['--work', 'job1', '--attempt', 'trial1', '--kind', 'handoff'];
+  const local = ['--ledger', ledger, ...identity, '--format', 'md'];
+  const connection = ['--project', 'sample', '--bridge-exe', exe, '--bridge-config', config];
+  const bridgeSource = [
+    "const assert = require('node:assert/strict');",
+    "const fs = require('node:fs');",
+    "const [configKey, configPath, projectKey, project] = process.argv.slice(2);",
+    "assert.deepEqual([configKey, projectKey], ['-config', '-project']);",
+    "const cfg = JSON.parse(fs.readFileSync(configPath));",
+    "assert.equal(process.cwd(), cfg.repo);",
+    "const { text, ...metadata } = JSON.parse(fs.readFileSync(0));",
+    "fs.writeFileSync(cfg.capture, JSON.stringify({ text, project, ...metadata }));",
+    "if (cfg.mode === 'reject') { console.error('対象を取得できません'); process.exit(1); }",
+    "if (cfg.mode === 'lost') { console.error('raw-child-output'); process.exit(9); }",
+    "if (cfg.mode === 'timeout') { setInterval(() => {}, 1000); return; }",
+    "if (cfg.mode === 'wrong') metadata.attempt_id = 'unrelated';",
+    "console.log(JSON.stringify({ project_id: project, artifact_id: 'a-' + '1'.repeat(32), ...metadata, ...(cfg.mode === 'small-receipt' ? {} : { extra: text }) }));"
+  ].join('\n');
+  const capture = path.join(root, 'bridge-call.json');
+  const configure = mode => writeFileSync(config, JSON.stringify({ mode, repo, capture }));
+  writeFileSync(path.join(repo, 'register-artifact'), bridgeSource);
+  function cli(command, args, { cwd = repo, input, nodeArgs = [], env = process.env } = {}) {
+    const result = spawnSync(exe, [...nodeArgs, script, command, ...args], { cwd, input, env, encoding: 'utf8', timeout: 15000 });
+    assert.ifError(result.error);
+    assert.equal(result.stderr, '');
+    return { status: result.status, json: JSON.parse(result.stdout), stdout: result.stdout };
+  }
+  function save(args, options) {
+    return cli('save', [...args, '--sha256', sha256(options.input)], options);
+  }
+  return { root, repo, ledger, exe, config, capture, configure, identity, local, connection, cli, save };
+}
+
+test('saved bytes are also the Bridge input, with a constrained receipt and no text in output', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const content = Buffer.from('# 共有用\r\n\r\n日本語と \u{1f4dd}\n');
+  const result = f.save([...f.local, ...f.connection], { input: content });
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.json.registration, {
+    status: 'registered', project_id: 'sample', artifact_id: 'a-' + '1'.repeat(32)
+  });
+  const local = result.json.local;
+  assert.deepEqual(readFileSync(local.file), content);
+  assert.equal(local.sha256, sha256(content));
+  assert.equal(local.bytes, content.length);
+  const call = JSON.parse(readFileSync(f.capture));
+  assert.deepEqual(Object.keys(call).sort(), ['attempt_id', 'format', 'kind', 'project', 'text', 'work_id']);
+  assert.deepEqual(Buffer.from(call.text), content);
+  assert.equal(call.project, 'sample');
+  assert.ok(!result.stdout.includes('日本語'));
+  assert.equal(readLedger(f.ledger).attempts[0].artifactWorktree, f.repo);
+  assert.match(readLedger(f.ledger).attempts[0].artifactWorktreeId, /^[0-9a-f]{64}$/);
+  assert.equal(Object.hasOwn(readLedger(f.ledger).attempts[1], 'artifactWorktree'), false);
+});
+
+test('Bridge refusal and wrong receipt preserve the local result, and retry uses that exact file', t => {
+  const f = fixture(t);
+  const input = 'published body 雛形\n';
+  f.configure('reject');
+  const failed = f.save([...f.local, ...f.connection], { input });
+  assert.equal(failed.status, 2);
+  assert.deepEqual(failed.json.registration, { status: 'failed', project_id: 'sample', reason: 'bridge_rejected', publication: 'rejected' });
+  assert.equal(readFileSync(failed.json.local.file, 'utf8'), input);
+  assert.ok(!failed.stdout.includes('raw-child-output'));
+  assert.ok(!failed.stdout.includes('published body'));
+  const args = [...f.local, ...f.connection, '--sha256', failed.json.local.sha256];
+  f.configure('wrong');
+  const wrong = f.cli('retry', args);
+  assert.equal(wrong.status, 2);
+  assert.equal(wrong.json.registration.reason, 'bridge_response_invalid');
+  assert.equal(wrong.json.registration.publication, 'unconfirmed');
+  f.configure('okay');
+  const retry = f.cli('retry', args);
+  assert.equal(retry.status, 0);
+  assert.deepEqual(retry.json.local, failed.json.local);
+  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  f.save([...f.local, ...f.connection], { input });
+  assert.equal(readdirSync(path.dirname(retry.json.local.file)).length, 1);
+  writeFileSync(retry.json.local.file, 'changed locally');
+  rmSync(f.capture);
+  assert.equal(f.cli('retry', args).json.error, 'saved_bytes_mismatch');
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+});
+
+test('no registration options keeps the new artifact local and invalid inputs create no files', t => {
+  const f = fixture(t);
+  const run = (args, input) => f.cli('save', args, { input });
+  assert.equal(run(f.local, Buffer.alloc(32769, 'x')).json.error, 'text_too_large');
+  assert.equal(run(f.local, Buffer.from([0x80])).json.error, 'invalid_utf8');
+  assert.equal(run(f.local, 'hello\u0000').json.error, 'invalid_text');
+  assert.equal(run(f.local, '').json.error, 'invalid_text');
+  assert.equal(run(f.local, '\ufeff  \t\r\n').json.error, 'invalid_text');
+  assert.equal(run(f.local, 'text\u007f').json.error, 'invalid_text');
+  assert.equal(run(f.local, 'text\u0085').json.error, 'invalid_text');
+  assert.equal(run([...f.local, '--project', 'sample'], 'payload').json.error, 'registration_options_required');
+  const repeated = run([...f.local, '--kind', 'other'], 'payload');
+  assert.equal(repeated.json.error, 'invalid_options');
+  assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
+  const local = run(f.local, Buffer.alloc(32768, 'x'));
+  assert.equal(local.status, 0);
+  assert.equal(local.json.registration.status, 'not_requested');
+  assert.equal(local.json.local.bytes, 32768);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  const missing = f.save([...f.local, ...f.connection], { input: 'shareable input' });
+  assert.equal(missing.status, 2);
+  assert.equal(missing.json.registration.reason, 'bridge_paths_unavailable');
+  assert.equal(missing.json.registration.publication, 'not_attempted');
+  assert.equal(readFileSync(missing.json.local.file, 'utf8'), 'shareable input');
+});
+
+test('unbound or mismatched attempts and other worktree roots cannot register', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const other = path.join(f.root, 'other');
+  mkdirSync(other);
+  execFileSync(gitExe, ['init', '-q'], { cwd: other, windowsHide: true });
+  const local = [...f.local];
+  local[local.indexOf('--attempt') + 1] = 'legacy';
+  for (const [cwd, options] of [[f.repo, local], [other, f.local]]) {
+    const result = f.save([...options, ...f.connection], { cwd, input: 'shareable text' });
+    assert.equal(result.status, 1);
+    assert.equal(result.json.error, 'artifact_attempt_worktree_mismatch');
+  }
+  const sub = path.join(f.repo, 'sub');
+  mkdirSync(sub);
+  assert.equal(f.save([...f.local, ...f.connection], { cwd: sub, input: 'body' }).status, 1);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
+});
+
+test('past candidates are bounded metadata and the owner can draft one SHA-pinned grant', t => {
+  const f = fixture(t);
+  const directory = path.join(f.root, 'known-outputs');
+  mkdirSync(path.join(directory, 'records'), { recursive: true });
+  const body = '# 既存資料\r\n';
+  const file = path.join(directory, 'records', 'chosen.md');
+  writeFileSync(file, body);
+  writeFileSync(path.join(directory, 'large.txt'), Buffer.alloc(32769, 'a'));
+  writeFileSync(path.join(directory, '.hidden.md'), 'hidden data');
+  writeFileSync(path.join(directory, 'private.json'), 'raw');
+  mkdirSync(path.join(directory, '.git'));
+  writeFileSync(path.join(directory, '.git', 'ignored.txt'), 'raw');
+  const list = f.cli('candidates', ['--root', directory]);
+  assert.equal(list.status, 0);
+  assert.deepEqual(list.json.candidates, [{ file: 'records/chosen.md', bytes: Buffer.byteLength(body) }]);
+  assert.equal(list.json.truncated, false);
+  assert.ok(!list.stdout.includes('既存資料'));
+  const args = ['--root', directory, ...f.identity];
+  const draft = f.cli('draft-grant', [...args, '--file', 'records/chosen.md', '--id', 'past-doc']);
+  assert.equal(draft.status, 0);
+  assert.deepEqual(draft.json, {
+    id: 'past-doc', file, sha256: sha256(body), work_id: 'job1', attempt_id: 'trial1', kind: 'handoff'
+  });
+  assert.ok(!draft.stdout.includes('既存資料'));
+  for (const selection of ['../past.md', '.hidden.md', 'private.json', 'large.txt']) {
+    assert.equal(f.cli('draft-grant', [...args, '--file', selection, '--id', 'past-doc']).status, 1);
+  }
+  assert.equal(f.cli('draft-grant', [...args, '--file', 'records/chosen.md', '--id', 'a-reserved']).status, 1);
+  assert.equal(f.cli('candidates', ['--root', realpathSync.native(homedir())]).status, 1);
+  const hardlink = path.join(directory, 'same.txt');
+  linkSync(file, hardlink);
+  assert.equal(f.cli('draft-grant', [...args, '--file', 'same.txt', '--id', 'past-doc']).status, 1);
+  symlinkSync(path.join(directory, 'records'), path.join(directory, 'link'), 'junction');
+  assert.equal(f.cli('draft-grant', [...args, '--file', 'link/chosen.md', '--id', 'past-doc']).status, 1);
+  assert.deepEqual(f.cli('candidates', ['--root', directory]).json.candidates, []);
+  for (let index = 0; index < 110; index++) writeFileSync(path.join(directory, index + '.txt'), 'draft');
+  const bounded = f.cli('candidates', ['--root', directory]);
+  assert.equal(bounded.json.candidates.length, 100);
+  assert.equal(bounded.json.truncated, true);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+});
+
+test('interruption after publishing leaves a single-link result that retry can register', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const input = 'interrupted publication\n';
+  const preload = path.join(f.root, 'interrupt.mjs');
+  writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    "for (const key of ['linkSync','renameSync']) {",
+    "  const original = fs[key];",
+    "  fs[key] = (from, to) => {",
+    "    original(from, to);",
+    "    if (String(from).includes('.save-')) process.exit(71);",
+    "  };",
+    "}",
+    "syncBuiltinESMExports();"
+  ].join('\n'));
+  const child = spawnSync(realpathSync.native(process.execPath), [
+    '--import', pathToFileURL(preload).href, script, 'save', ...f.local, ...f.connection, '--sha256', sha256(input)
+  ], { cwd: f.repo, input, timeout: 15000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 71);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  const retried = f.cli('retry', [...f.local, ...f.connection]);
+  assert.equal(retried.status, 0, retried.stdout);
+  assert.equal(retried.json.registration.status, 'registered');
+  assert.equal(lstatSync(retried.json.local.file).nlink, 1);
+  assert.equal(readFileSync(retried.json.local.file, 'utf8'), input);
+});
+
+test('parallel publication of the same bytes returns one complete single-link artifact', async t => {
+  const f = fixture(t);
+  const input = 'concurrent publication\n';
+  const exe = realpathSync.native(process.execPath);
+  const save = () => new Promise((resolve, reject) => {
+    const child = spawn(exe, [script, 'save', ...f.local], { cwd: f.repo, timeout: 15000 });
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', data => { stdout += data; });
+    child.on('close', status => resolve({ status, stdout }));
+    child.stdin.end(input);
+  });
+  for (const fromEmpty of [false, true]) {
+    const published = await Promise.all(Array.from({ length: 6 }, save));
+    const files = new Set();
+    for (const result of published) {
+      assert.equal(result.status, 0, result.stdout);
+      const { local } = JSON.parse(result.stdout);
+      files.add(local.file);
+      assert.equal(local.sha256, sha256(input));
+    }
+    assert.equal(files.size, 1);
+    const [file] = files;
+    assert.equal(lstatSync(file).nlink, 1);
+    assert.equal(readFileSync(file, 'utf8'), input);
+    assert.equal(readdirSync(path.dirname(path.dirname(file))).length, 1);
+    if (!fromEmpty) rmSync(file);
+  }
+});
+
+test('a linked worktree recreated with the same path and Git registration name requires a new attempt', t => {
+  const f = fixture(t);
+  const git = (...args) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true });
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
+  const linked = path.join(f.root, 'checkout');
+  const add = () => git('worktree', 'add', '-q', '--detach', linked, 'HEAD');
+  add();
+  function bind(id) {
+    updateLedger(f.ledger, work => {
+      reserve(work, { id, role: 'parent', agent: 'lead', task: id, artifactWorktree: linked });
+      settle(work, id, 'completed');
+      return work;
+    });
+    const local = [...f.local];
+    local[local.indexOf('--attempt') + 1] = id;
+    return local;
+  }
+  const adminPath = () => execFileSync(gitExe, ['rev-parse', '--absolute-git-dir'], { cwd: linked }).toString().trimEnd();
+  const initialAdmin = adminPath();
+  const args = bind('linked-1');
+  assert.equal(f.save(args, { cwd: linked, input: 'old worktree' }).status, 0);
+  git('worktree', 'remove', linked);
+  add();
+  assert.equal(adminPath(), initialAdmin);
+  const stale = f.save(args, { cwd: linked, input: 'new worktree' });
+  assert.equal(stale.json.error, 'artifact_attempt_worktree_mismatch', stale.stdout);
+  assert.equal(f.save(bind('linked-2'), { cwd: linked, input: 'fresh attempt' }).status, 0);
+});
+
+test('same-path replacement of the primary Git repository invalidates a retry', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const args = [...f.local, ...f.connection];
+  const saved = f.save(args, { input: 'original repository' });
+  assert.equal(saved.status, 0, saved.stdout);
+  renameSync(path.join(f.repo, '.git'), path.join(f.root, 'old-git-dir'));
+  execFileSync(gitExe, ['init', '-q'], { cwd: f.repo, windowsHide: true });
+  rmSync(f.capture);
+  const retried = f.cli('retry', [...args, '--sha256', saved.json.local.sha256]);
+  assert.equal(retried.json.error, 'artifact_attempt_worktree_mismatch', retried.stdout);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+});
+
+test('different physical directories with only case differing cannot share an attempt', t => {
+  const f = fixture(t);
+  const directory = path.join(f.root, 'case-sensitive');
+  mkdirSync(directory);
+  if (process.platform === 'win32') {
+    const probe = spawnSync(path.join(process.env.SystemRoot, 'System32', 'fsutil.exe'),
+      ['file', 'setCaseSensitiveInfo', directory, 'enable'], { windowsHide: true });
+    if (probe.status !== 0) return t.skip('case-sensitive Windows fixture unavailable');
+  }
+  const registered = path.join(directory, 'Tree');
+  const other = path.join(directory, 'tree');
+  mkdirSync(registered);
+  try { mkdirSync(other); }
+  catch (error) {
+    if (error.code === 'EEXIST') return t.skip('case-sensitive filesystem unavailable');
+    throw error;
+  }
+  for (const cwd of [registered, other]) execFileSync(gitExe, ['init', '-q'], { cwd, windowsHide: true });
+  updateLedger(f.ledger, work => {
+    reserve(work, { id: 'case', role: 'parent', agent: 'lead', task: 'case', artifactWorktree: registered });
+    return work;
+  });
+  const args = [...f.local];
+  args[args.indexOf('--attempt') + 1] = 'case';
+  assert.equal(f.save(args, { cwd: registered, input: 'same physical tree' }).status, 0);
+  const cross = f.save(args, { cwd: other, input: 'different physical tree' });
+  assert.equal(cross.json.error, 'artifact_attempt_worktree_mismatch', cross.stdout);
+});
+
+test('retry cannot send a saved artifact through another config path or binary path', t => {
+  const f = fixture(t);
+  const input = 'bound to the original Bridge profile';
+  f.configure('reject');
+  const saved = f.save([...f.local, ...f.connection], { input });
+  assert.equal(saved.status, 2, saved.stdout);
+  rmSync(f.capture);
+  const otherConfig = path.join(f.root, 'different-config.json');
+  writeFileSync(otherConfig, JSON.stringify({ repo: f.repo, capture: f.capture, mode: 'okay' }));
+  const otherExe = path.join(f.root, 'different-node' + (process.platform === 'win32' ? '.exe' : ''));
+  copyFileSync(f.exe, otherExe);
+  for (const [flag, other] of [['--bridge-config', otherConfig], ['--bridge-exe', otherExe]]) {
+    const connection = [...f.connection];
+    connection[connection.indexOf(flag) + 1] = other;
+    for (const selector of [['--sha256', saved.json.local.sha256], []]) {
+      const retry = f.cli('retry', [...f.local, ...connection, ...selector]);
+      assert.equal(retry.status, 1, retry.stdout);
+      assert.equal(retry.json.error, 'artifact_scope_not_found');
+      assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+    }
+  }
+  f.configure('okay');
+  const retry = f.cli('retry', [...f.local, ...f.connection]);
+  assert.equal(retry.status, 0, retry.stdout);
+  assert.deepEqual(retry.json.local, saved.json.local);
+});
+
+test('an originally absent profile can recover after creating config and replacing its executable in place', t => {
+  const f = fixture(t);
+  const ownerBin = path.join(f.root, 'owner-bin');
+  const exe = path.join(ownerBin, 'owner-node' + (process.platform === 'win32' ? '.exe' : ''));
+  const connection = [...f.connection];
+  connection[connection.indexOf('--bridge-exe') + 1] = exe;
+  const args = [...f.local, ...connection];
+  const input = 'retained until the Bridge is available';
+  const saved = f.save(args, { input });
+  assert.equal(saved.status, 2, saved.stdout);
+  assert.equal(saved.json.registration.reason, 'bridge_paths_unavailable');
+  mkdirSync(ownerBin);
+  copyFileSync(f.exe, exe);
+  f.configure('okay');
+  const recovered = f.cli('retry', args);
+  assert.equal(recovered.status, 0, recovered.stdout);
+  assert.deepEqual(recovered.json.local, saved.json.local);
+  renameSync(exe, exe + '.old');
+  copyFileSync(f.exe, exe);
+  assert.notEqual(lstatSync(exe, { bigint: true }).ino, lstatSync(exe + '.old', { bigint: true }).ino);
+  const replaced = f.cli('retry', [...args, '--sha256', saved.json.local.sha256]);
+  assert.equal(replaced.status, 0, replaced.stdout);
+  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+});
+
+test('retry without a digest enumerates only this scope and requires a choice if there are multiple versions', t => {
+  const f = fixture(t);
+  f.configure('reject');
+  const args = [...f.local, ...f.connection];
+  const first = 'first published note';
+  const second = 'second published note';
+  const saved = [first, second].map(input => f.save(args, { input }));
+  for (const result of saved) assert.equal(result.status, 2, result.stdout);
+  const adjacent = [...args];
+  adjacent[adjacent.indexOf('--format') + 1] = 'txt';
+  assert.equal(f.save(adjacent, { input: 'separate scope' }).status, 2);
+  rmSync(f.capture);
+  f.configure('okay');
+  function assertAmbiguous() {
+    const ambiguous = f.cli('retry', args);
+    assert.equal(ambiguous.status, 1, ambiguous.stdout);
+    assert.deepEqual(ambiguous.json, {
+      error: 'artifact_version_ambiguous', candidate_sha256: [sha256(first), sha256(second)].sort()
+    });
+    assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  }
+  assertAmbiguous();
+  rmSync(saved[0].json.local.file);
+  assertAmbiguous();
+  const chosen = f.cli('retry', [...args, '--sha256', sha256(second)]);
+  assert.equal(chosen.status, 0, chosen.stdout);
+  assert.equal(chosen.json.local.sha256, sha256(second));
+  assert.equal(JSON.parse(readFileSync(f.capture)).text, second);
+  rmSync(f.capture);
+  rmSync(saved[1].json.local.file);
+  assertAmbiguous();
+});
+
+test('UTF-8 text including a BOM and format characters round trips through save and Bridge input', t => {
+  const f = fixture(t);
+  const input = Buffer.from('\ufeff# 日本語\r\n👩\u200d💻 واژه\u200cها \u200e\r\n');
+  const local = f.save(f.local, { input });
+  assert.equal(local.status, 0, local.stdout);
+  assert.deepEqual(readFileSync(local.json.local.file), input);
+  f.configure('reject');
+  const args = [...f.local, ...f.connection];
+  const rejected = f.save(args, { input });
+  assert.equal(rejected.status, 2, rejected.stdout);
+  assert.equal(rejected.json.registration.reason, 'bridge_rejected');
+  assert.deepEqual(readFileSync(rejected.json.local.file), input);
+  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+  const retried = f.cli('retry', args);
+  assert.equal(retried.status, 2, retried.stdout);
+  assert.deepEqual(retried.json.local, rejected.json.local);
+  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+
+  const outputs = path.join(f.root, 'outputs-for-review');
+  mkdirSync(outputs);
+  writeFileSync(path.join(outputs, 'report.md'), input);
+  const grant = f.cli('draft-grant', [
+    '--root', outputs, '--file', 'report.md', '--id', 'manual-1', ...f.identity
+  ]);
+  assert.equal(grant.status, 0, grant.stdout);
+  assert.equal(grant.json.sha256, sha256(input));
+});
+
+test('the same specified Windows profile recovers if its missing config is created with different casing',
+  { skip: process.platform !== 'win32' }, t => {
+    const f = fixture(t);
+    const spelled = path.join(f.root, 'owner-settings', 'approved.json');
+    const created = path.join(f.root, 'Owner-Settings', 'Approved.json');
+    const argsFor = file => {
+      const connection = [...f.connection];
+      connection[connection.indexOf('--bridge-config') + 1] = file;
+      return [...f.local, ...connection];
+    };
+    const input = 'keep the original profile spelling';
+    const original = f.save(argsFor(spelled), { input });
+    assert.equal(original.status, 2, original.stdout);
+    assert.equal(original.json.registration.reason, 'bridge_paths_unavailable');
+    mkdirSync(path.dirname(created));
+    writeFileSync(created, JSON.stringify({ mode: 'okay', repo: f.repo, capture: f.capture }));
+    if (!lstatSync(spelled, { throwIfNoEntry: false })) return t.skip('Windows fixture filesystem distinguishes case');
+    const recovered = f.cli('retry', argsFor(spelled));
+    assert.equal(recovered.status, 0, recovered.stdout);
+    assert.deepEqual(recovered.json.local, original.json.local);
+    rmSync(f.capture);
+    const differentlySpecified = f.cli('retry', argsFor(created));
+    assert.equal(differentlySpecified.json.error, 'artifact_scope_not_found', differentlySpecified.stdout);
+    assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  });
+
+test('retry identifies an incomplete version and save recovers an empty directory without removing other entries', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const args = [...f.local, ...f.connection];
+  const input = 'interrupted artifact directory';
+  const saved = f.save(args, { input });
+  assert.equal(saved.status, 0, saved.stdout);
+  const dir = path.dirname(saved.json.local.file);
+  rmSync(saved.json.local.file);
+  rmSync(f.capture);
+  for (const selector of [[], ['--sha256', sha256(input)]]) {
+    const result = f.cli('retry', [...args, ...selector]);
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.json.error, 'artifact_version_incomplete');
+  }
+  const marker = path.join(dir, 'keep.txt');
+  writeFileSync(marker, 'operator data');
+  const incomplete = f.save(args, { input });
+  assert.equal(incomplete.status, 1, incomplete.stdout);
+  assert.equal(incomplete.json.error, 'artifact_version_incomplete');
+  assert.equal(readFileSync(marker, 'utf8'), 'operator data');
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+  rmSync(marker);
+  const recovered = f.save(args, { input });
+  assert.equal(recovered.status, 0, recovered.stdout);
+  assert.deepEqual(recovered.json.local, saved.json.local);
+  assert.equal(readFileSync(saved.json.local.file, 'utf8'), input);
+
+  const elsewhere = path.join(f.root, 'version-with-content');
+  renameSync(dir, elsewhere);
+  symlinkSync(elsewhere, dir, 'junction');
+  rmSync(f.capture);
+  const linked = f.save(args, { input });
+  assert.equal(linked.status, 1, linked.stdout);
+  assert.equal(linked.json.error, 'artifact_version_invalid');
+  assert.ok(lstatSync(dir).isSymbolicLink());
+  assert.equal(readFileSync(path.join(elsewhere, 'artifact.md'), 'utf8'), input);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+});
+
+test('linked or non-directory ancestors are rejected before any descendant is accessed', t => {
+  const f = fixture(t);
+  const real = path.join(f.root, 'real');
+  const linked = path.join(f.root, 'junction');
+  const regular = path.join(f.root, 'regular');
+  mkdirSync(path.join(real, 'nested'), { recursive: true });
+  writeFileSync(regular, 'parent must be a directory');
+  symlinkSync(real, linked, 'junction');
+  const artifactRoot = path.join(f.ledger, 'artifacts');
+  const preload = path.join(f.root, 'guard-access.mjs');
+  writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    "import child from 'node:child_process';",
+    "import path from 'node:path';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const forbidden = ' + JSON.stringify([linked, regular]) + ';',
+    'if (process.env.HANDOFF_TEST_NO_STORE === "1") forbidden.push(' + JSON.stringify(artifactRoot) + ');',
+    "function guard(fn, includeSelf = false) {",
+    "  return (file, ...args) => {",
+    "    if (typeof file === 'string' && forbidden.some(root =>",
+    "      path.resolve(file).startsWith(root + path.sep) || (includeSelf && path.resolve(file) === root))) {",
+    "      process.exit(91);",
+    "    }",
+    "    return fn(file, ...args);",
+    "  };",
+    "}",
+    "for (const key of ['lstatSync','readFileSync','mkdirSync','opendirSync']) fs[key] = guard(fs[key]);",
+    "fs.realpathSync.native = guard(fs.realpathSync.native, true);",
+    "if (process.env.HANDOFF_TEST_NO_GIT === '1') child.execFileSync = () => process.exit(92);",
+    "syncBuiltinESMExports();"
+  ].join('\n'));
+  function launch(args, { input, noGit = false, noStore = false, cwd = f.repo } = {}) {
+    const result = spawnSync(f.exe, ['--import', pathToFileURL(preload).href, ...args], {
+      cwd, input, env: {
+        ...process.env, HANDOFF_TEST_NO_GIT: noGit ? '1' : '0', HANDOFF_TEST_NO_STORE: noStore ? '1' : '0'
+      },
+      encoding: 'utf8', timeout: 15000
+    });
+    assert.ifError(result.error);
+    assert.ok(![91, 92].includes(result.status), 'unexpected descendant lookup or Git launch: ' + result.status);
+    return { status: result.status, json: JSON.parse(result.stdout) };
+  }
+  for (const root of [linked, regular]) {
+    const reason = root === linked ? 'linked_path' : 'directory_required';
+    const nested = path.join(root, 'nested');
+    const candidates = launch([script, 'candidates', '--root', nested]);
+    assert.equal(candidates.status, 1);
+    assert.equal(candidates.json.error, reason);
+    const wrongLedger = [...f.local];
+    wrongLedger[wrongLedger.indexOf('--ledger') + 1] = nested;
+    const save = launch([script, 'save', ...wrongLedger], { input: 'example' });
+    assert.equal(save.status, 1);
+    assert.equal(save.json.error, reason);
+  }
+
+  const fileURL = new URL('../scripts/lib/work.mjs', import.meta.url).href;
+  const operation = [
+    'const { updateLedger, newWork, reserve } = await import(' + JSON.stringify(fileURL) + ');',
+    'const [ledger, worktree] = process.argv.slice(1);',
+    "try { updateLedger(ledger, previous => { const work = previous ?? newWork('other');",
+    "  reserve(work, { id:'other', role:'parent', agent:'lead', task:'other', artifactWorktree:worktree }); return work;",
+    "}); console.log('{}'); } catch(error) { console.log(JSON.stringify({ error: error.message })); process.exitCode = 1; }"
+  ].join('\n');
+  const checkReserve = (ledger, worktree) => launch(
+    ['--input-type=module', '-e', operation, ledger, worktree], { noGit: true });
+  assert.equal(checkReserve(path.join(linked, 'new-ledger'), f.repo).json.error, 'linked_path');
+  assert.equal(checkReserve(f.ledger, path.join(linked, 'nested')).json.error, 'linked_path');
+
+  const linkedMarker = path.join(f.root, 'gitdir-test');
+  mkdirSync(linkedMarker);
+  writeFileSync(path.join(linkedMarker, '.git'), 'gitdir: ' + path.join(linked, 'nested') + '\n');
+  assert.equal(checkReserve(f.ledger, linkedMarker).json.error, 'linked_path');
+  const linkedCommon = path.join(f.root, 'commondir-test');
+  const customGit = path.join(linkedCommon, '.git');
+  mkdirSync(customGit, { recursive: true });
+  writeFileSync(path.join(customGit, 'commondir'), path.relative(customGit, path.join(linked, 'nested')) + '\n');
+  assert.equal(checkReserve(f.ledger, linkedCommon).json.error, 'linked_path');
+
+  f.configure('okay');
+  for (const flag of ['--bridge-exe', '--bridge-config']) {
+    const connection = [...f.connection];
+    connection[connection.indexOf(flag) + 1] = path.join(linked, 'nested', 'bridge.exe');
+    const save = launch([script, 'save', ...f.local, ...connection, '--sha256', sha256('sample only')], { input: 'sample only' });
+    assert.equal(save.status, 2);
+    assert.equal(save.json.registration.reason, 'bridge_paths_unavailable');
+  }
+
+  renameSync(artifactRoot, path.join(f.root, 'saved-artifacts'));
+  symlinkSync(real, artifactRoot, 'junction');
+  const storage = launch([script, 'save', ...f.local], { input: 'sample only', noStore: true });
+  assert.equal(storage.status, 1);
+  assert.equal(storage.json.error, 'artifact_scope_invalid');
+  assert.deepEqual(readdirSync(real), ['nested']);
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+});
+
+test('linked worktree reservations and saves require the Git administration back-pointer', t => {
+  const f = fixture(t);
+  const git = (...args) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true, encoding: 'utf8' });
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
+  const addUsage = spawnSync(gitExe, ['worktree', 'add', '-h'], { cwd: f.repo, encoding: 'utf8', windowsHide: true });
+  assert.ifError(addUsage.error);
+  const modernGit = (addUsage.stdout + addUsage.stderr).includes('relative-paths');
+  for (const mode of modernGit ? ['absolute', 'relative'] : ['absolute']) {
+    const linked = path.join(f.root, mode + '-checkout');
+    const options = mode === 'relative' ? ['--relative-paths'] : [];
+    git('worktree', 'add', '-q', '--detach', ...options, linked, 'HEAD');
+    const admin = git('-C', linked, 'rev-parse', '--absolute-git-dir').trimEnd();
+    const pointer = path.join(admin, 'gitdir');
+    const original = readFileSync(pointer, 'utf8');
+    assert.equal(path.isAbsolute(original.trimEnd()), mode === 'absolute');
+    const attempt = mode + '-trial';
+    function bind(id, root) {
+      return updateLedger(f.ledger, work => {
+        reserve(work, { id, role: 'parent', agent: 'lead', task: id, artifactWorktree: root });
+        settle(work, id, 'completed');
+        return work;
+      });
+    }
+    bind(attempt, linked);
+    const local = [...f.local];
+    local[local.indexOf('--attempt') + 1] = attempt;
+    assert.equal(f.save(local, { cwd: linked, input: 'registered worktree' }).status, 0);
+
+    const copy = path.join(f.root, mode + '-copy');
+    mkdirSync(copy);
+    const copyMarker = path.join(copy, '.git');
+    // Preserve the copied worktree's forward pointer to the same administration directory.
+    writeFileSync(copyMarker, 'gitdir: ' + (mode === 'relative' ? path.relative(copy, admin) : admin) + '\n');
+    assert.throws(() => bind(mode + '-copy-reservation', copy), /unregistered Git worktree/);
+    assert.equal(f.save(local, { cwd: copy, input: 'unregistered copy' }).status, 1);
+    writeFileSync(pointer, (mode === 'relative' ? path.relative(admin, copyMarker) : copyMarker) + '\n');
+    const stale = f.save(local, { cwd: linked, input: 'registration drift' });
+    assert.equal(stale.status, 1, stale.stdout);
+    writeFileSync(pointer, original);
+    assert.equal(f.save(local, { cwd: linked, input: 'registered worktree' }).status, 0);
+  }
+});
+
+test('registration binds the full stdin body to its declared digest before writing or sending', t => {
+  const f = fixture(t);
+  f.configure('okay');
+  const args = [...f.local, ...f.connection];
+  const body = Buffer.from('complete text with a UTF-8 tail 日本語\n');
+  const digest = sha256(body);
+  const absent = f.cli('save', args, { input: body });
+  assert.equal(absent.status, 1, absent.stdout);
+  assert.equal(absent.json.error, 'publication_sha256_required');
+  const wrong = f.cli('save', [...args, '--sha256', 'invalid'], { input: body });
+  assert.equal(wrong.status, 1, wrong.stdout);
+  assert.equal(wrong.json.error, 'invalid_sha256');
+  for (const input of ['complete text', 'a different valid UTF-8 body']) {
+    const rejected = f.cli('save', [...args, '--sha256', digest], { input });
+    assert.equal(rejected.status, 1, rejected.stdout);
+    assert.equal(rejected.json.error, 'input_sha256_mismatch');
+  }
+  const empty = f.cli('save', [...args, '--sha256', sha256('')], { input: '' });
+  assert.equal(empty.status, 1, empty.stdout);
+  assert.equal(empty.json.error, 'invalid_text');
+  assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
+  assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
+
+  const accepted = f.cli('save', [...args, '--sha256', digest], { input: body });
+  assert.equal(accepted.status, 0, accepted.stdout);
+  assert.deepEqual(readFileSync(accepted.json.local.file), body);
+  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), body);
+  rmSync(f.capture);
+  f.configure('reject');
+  const denied = f.cli('save', [...args, '--sha256', digest], { input: body });
+  assert.equal(denied.status, 2, denied.stdout);
+  assert.equal(denied.json.registration.reason, 'bridge_rejected');
+  assert.deepEqual(denied.json.local, accepted.json.local);
+  assert.deepEqual(readFileSync(denied.json.local.file), body);
+
+  const localMismatch = f.cli('save', [...f.local, '--sha256', digest], { input: 'valid prefix' });
+  assert.equal(localMismatch.json.error, 'input_sha256_mismatch');
+  const local = f.cli('save', f.local, { input: 'local text' });
+  assert.equal(local.status, 0, local.stdout);
+  assert.equal(local.json.registration.status, 'not_requested');
+});
+
+test('the documented PowerShell sender keeps each conversion and handoff independent', t => {
+  const f = fixture(t);
+  const probe = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.ToString()']);
+  if (probe.error?.code === 'ENOENT') return t.skip('PowerShell is unavailable');
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 0);
+  f.configure('small-receipt');
+  const ledger = path.join(f.root, 'documentation-ledger');
+  updateLedger(ledger, () => {
+    const work = newWork('sample-work');
+    reserve(work, { id: 'report-1', role: 'parent', agent: 'lead', artifactWorktree: f.repo });
+    return work;
+  });
+
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const fence = '\x60'.repeat(3);
+  const opening = new RegExp(fence + 'powershell\\r?\\n(?=function Invoke-ArtifactSave)');
+  const block = readme.split(opening)[1]?.split(fence)[0];
+  assert.ok(block, 'README PowerShell function must be executable as documented');
+  const harness = path.join(f.root, 'script with spaces');
+  mkdirSync(path.join(harness, 'scripts'), { recursive: true });
+  const starts = path.join(f.root, 'starts.txt');
+  writeFileSync(path.join(harness, 'scripts', 'artifact-handoff.mjs'), [
+    "import { appendFileSync } from 'node:fs';",
+    "appendFileSync(process.env.HANDOFF_TEST_STARTS, 'start\\n');",
+    "await import(" + JSON.stringify(pathToFileURL(script).href) + ");"
+  ].join('\n'));
+  const example = path.join(f.root, 'verify-readme.ps1');
+  writeFileSync(example, [
+    "$ErrorActionPreference = 'Continue'",
+    '$harness = $env:HANDOFF_TEST_HARNESS',
+    '$ledger = $env:HANDOFF_TEST_LEDGER',
+    '$bridgeExe = $env:HANDOFF_TEST_EXE',
+    '$bridgeConfig = $env:HANDOFF_TEST_CONFIG',
+    "$projectId = 'sample'",
+    "$draft = 'first body'",
+    block,
+    "function Assert-Result($condition, $message) { if (!$condition) { throw $message } }",
+    "Assert-Result ($handoffResult.ExitCode -eq 0) 'first save failed'",
+    "$bytes = [Text.Encoding]::UTF8.GetBytes('stale script-scope bytes')",
+    'Remove-Item -LiteralPath $env:HANDOFF_TEST_CAPTURE',
+    'foreach ($bad in @([string][char]0xd800, ("x" * 1MB))) {',
+    '    $handoffResult = Invoke-ArtifactSave -EntryPoint $handoff -Text $bad -Options $saveOptions',
+    "    Assert-Result ($handoffResult.ExitCode -eq 1 -and $null -eq $handoffResult.CliExitCode) 'invalid input reached CLI'",
+    "    Assert-Result (!(Test-Path -LiteralPath $env:HANDOFF_TEST_CAPTURE)) 'stale text reached Bridge'",
+    "    Assert-Result (@(Get-Content -LiteralPath $env:HANDOFF_TEST_STARTS).Count -eq 1) 'unexpected process startup'",
+    '}',
+    "$draft = ('a' * 32765) + [char]0x3042",
+    '$handoffResult = Invoke-ArtifactSave -EntryPoint $handoff -Text $draft -Options $saveOptions',
+    "Assert-Result ($handoffResult.ExitCode -eq 0 -and $handoffResult.CliExitCode -eq 0) 'second save failed'",
+    "Assert-Result (@(Get-Content -LiteralPath $env:HANDOFF_TEST_STARTS).Count -eq 2) 'unexpected process count'",
+    "Assert-Result ((Get-Content -LiteralPath $env:HANDOFF_TEST_CAPTURE -Raw | ConvertFrom-Json).text -ceq $draft) 'send altered the draft'",
+    'Remove-Item -LiteralPath $env:HANDOFF_TEST_CAPTURE',
+    '$handoffResult = Invoke-ArtifactSave -EntryPoint $handoff -Text ([string][char]0xdc00) -Options $saveOptions',
+    "Assert-Result ($handoffResult.ExitCode -eq 1 -and $null -eq $handoffResult.CliExitCode -and $handoffResult.Reason -eq 'invalid_utf16') 'invalid UTF-16 reused state'",
+    "Assert-Result (!(Test-Path -LiteralPath $env:HANDOFF_TEST_CAPTURE)) 'second stale text reached Bridge'",
+    "Assert-Result (@(Get-Content -LiteralPath $env:HANDOFF_TEST_STARTS).Count -eq 2) 'unexpected process startup'",
+    "Write-Output 'readme-sender-verified'"
+  ].join('\n'));
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', example], {
+    cwd: f.repo, encoding: 'utf8', timeout: 30000, env: {
+      ...process.env, HANDOFF_TEST_HARNESS: harness, HANDOFF_TEST_LEDGER: ledger, HANDOFF_TEST_EXE: f.exe,
+      HANDOFF_TEST_CONFIG: f.config, HANDOFF_TEST_CAPTURE: f.capture, HANDOFF_TEST_STARTS: starts
+    }
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /readme-sender-verified/);
+  assert.match(result.stdout, /"bytes":32768/);
+});
+
+test('a lost receipt reports an unconfirmed publication after the Bridge may have written it', t => {
+  const f = fixture(t);
+  const input = 'the Bridge writes before its receipt';
+  f.configure('lost');
+  const rejected = f.save([...f.local, ...f.connection], { input });
+  assert.equal(rejected.status, 2, rejected.stdout);
+  assert.deepEqual(rejected.json.registration, {
+    status: 'failed', project_id: 'sample', reason: 'bridge_process_error', publication: 'unconfirmed'
+  });
+  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.ok(!rejected.stdout.includes('raw-child-output'));
+
+  const preload = path.join(f.root, 'short-timeout.mjs');
+  writeFileSync(preload, [
+    "import child from 'node:child_process';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    "const original = child.spawnSync;",
+    "child.spawnSync = (exe, args, options) => original(exe, args, { ...options, timeout: 1500 });",
+    "syncBuiltinESMExports();"
+  ].join('\n'));
+  f.configure('timeout');
+  rmSync(f.capture);
+  const timed = f.save([...f.local, ...f.connection], { input, nodeArgs: ['--import', pathToFileURL(preload).href] });
+  assert.equal(timed.status, 2, timed.stdout);
+  assert.deepEqual(timed.json.registration, {
+    status: 'failed', project_id: 'sample', reason: 'bridge_timeout', publication: 'unconfirmed'
+  });
+  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  f.configure('okay');
+  const recovered = f.cli('retry', [...f.local, ...f.connection, '--sha256', timed.json.local.sha256]);
+  assert.equal(recovered.status, 0, recovered.stdout);
+  assert.deepEqual(recovered.json.local, timed.json.local);
+});
+
+test('a linked local home is used for containment without allowing a linked candidate root', t => {
+  const f = fixture(t);
+  const parent = path.join(f.root, 'physical-parent');
+  const physical = path.join(parent, 'physical-home');
+  const linked = path.join(f.root, 'home-junction');
+  const outputs = path.join(f.root, 'owner-outputs');
+  mkdirSync(physical, { recursive: true });
+  mkdirSync(outputs);
+  symlinkSync(physical, linked, 'junction');
+  writeFileSync(path.join(outputs, 'candidate.md'), 'approved candidate');
+  const env = { ...process.env, [process.platform === 'win32' ? 'USERPROFILE' : 'HOME']: linked };
+  const candidates = f.cli('candidates', ['--root', outputs], { env });
+  assert.equal(candidates.status, 0, candidates.stdout);
+  assert.deepEqual(candidates.json.candidates, [{ file: 'candidate.md', bytes: 18 }]);
+  const grant = f.cli('draft-grant', ['--root', outputs, '--file', 'candidate.md', '--id', 'review-grant', ...f.identity], { env });
+  assert.equal(grant.status, 0, grant.stdout);
+  assert.equal(grant.json.sha256, sha256('approved candidate'));
+  for (const location of [linked, physical, parent, path.parse(outputs).root]) {
+    assert.equal(f.cli('candidates', ['--root', location], { env }).status, 1);
+    assert.equal(f.cli('draft-grant', ['--root', location, '--file', 'candidate.md', '--id', 'review-grant', ...f.identity], { env }).status, 1);
+  }
+});

@@ -513,7 +513,7 @@
     {
       "kind": "skill",
       "id": "post-implementation-impact-recovery",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -599,7 +599,7 @@
     {
       "kind": "skill",
       "id": "strict-diff-review",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],

@@ -61,14 +61,20 @@ export function unlinkedPath(value, { kind, create = false } = {}) {
 // Windows では cwd に置かれた git.exe を実行しない。標準の Git for Windows を使う。
 export const gitExe = process.platform === 'win32'
   ? path.join(process.env.ProgramFiles, 'Git', 'cmd', 'git.exe') : 'git';
-function git(root, args) {
+function git(root, args, { localOnly = false, input } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
   env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
   env.GIT_CONFIG_NOSYSTEM = '1';
+  if (localOnly) {
+    env.GIT_NO_LAZY_FETCH = '1';
+    env.GIT_ALLOW_PROTOCOL = '';
+  }
   const output = execFileSync(gitExe, ['--no-replace-objects', '--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
-    { cwd:root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
+    { cwd:root, env, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output);
 }
+export { git as readGit };
 function entries(raw) { return raw.split('\0').filter(Boolean); }
 function splitEntry(record) {
   const tab = record.indexOf('\t');

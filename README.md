@@ -52,6 +52,8 @@ codex exec --sandbox read-only review -m gpt-6.2-sol -c 'review_model="gpt-6.2-s
 - 親が targetIdentity で算出した targetId を QA・レビューの予約と依頼に含める。応答と起動履歴を照合してから verified と readOk を判定する。finish に必須テスト名、実測結果、担当の証拠、未解決事項を渡す。記録自体は権限を強制しない。終了直前に対象が変わったら取り直す。
 - 台帳のロックが残ったときは所有プロセスの終了と台帳の状態を確認する。回収不能のまま別の試行を始めない。振り返りには retrospective を使用する。
 
+[共通ハーネスの継続改善](docs/continuous-improvement.md) に、日次の観測を候補、比較評価、採否、効果観測へつなぐ手順と CTO の照会方法を示す。
+
 ### 所見の処置と終了判定
 
 [共通規約の採否](AGENTS.md#所見の採否) を全工程に適用する。日常手順では `finish` に最新の全 QA・独立レビューの元応答と `findingDispositions` を渡す。追加 task も含め、ゼロ件なら `[]`、それ以外は元応答の findings の順（1始まり）に各1件。省略（undefined）は旧呼び出し用で major が残ると停止し、minor の処置を検査しない。

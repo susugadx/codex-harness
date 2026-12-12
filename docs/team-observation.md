@@ -9,6 +9,57 @@
 | 日次、週次、候補 | [継続改善](continuous-improvement.md) の既存期間、照合、採否と `retrospective` |
 | 検証と配布 | [品質ゲート](../AGENTS.md#github-案件の標準手順)、CI、[配布と復元](../README.md#一時配布と復元の確認)。正式配布時は別途承認を確認して配布 SHA を更新 |
 
+## 既存の仕事を日次・水曜に取り込む
+
+親が選んだ台帳に、[仕事記録](../templates/work-item.md) の「運用負担」「効果」「終了判定」から確認した項目を添える。手順は次のとおり。
+
+1. 着手時に案件の別名、仕事 ID、分類と事前難度を残す。納品物や実サービスの開発は `product`、ハーネス開発・計測の整備は `harness`。同一の利用量を両方に転記しない。混在して分離不能なら分類を省略し、理由を仕事記録に残す。
+2. 既存の台帳を扱う親が、許可済みの台帳ごとに `projectLedger(readLedger(directory))` で観測用の列だけを選ぶ。案件・仕事 ID との対応を元記録で照合する。観測コマンドにはパスや台帳全文を渡さない。Markdown の自由記述や会話からの抽出は行わない。
+3. 試行 ID を使い、根拠のある対象版・利用量・親子関係・実行条件を `attempts` に、台帳外の検査を `external` に添える。仕事の受入、状態履歴、品質は個別に照合する。追加の保存先や台帳の書き換えは不要。
+4. 同じ原観測を照合する範囲を一括して `node scripts/observe-team.mjs --from-work` に渡す。分類別に入力を分けず、受入までに必要な過去の記録、境界をまたぐ試行、比較登録も残す。原観測の ID と世代は日付や案件分類で作り直さない。
+
+### 入力例
+
+次は PowerShell 7 で、親が指定済みの `$approvedLedgerDirectory` から1件を選ぶ例。別名の元、仕事・試行 ID、締め日と追補は架空。実行時は既存の別名と確認した事実に差し替える。前段の Node.js だけが指定台帳を読む。入力 JSON の値で参照先を決めない。
+
+```powershell
+@'
+import { readLedger } from './scripts/lib/work.mjs';
+import { projectLedger } from './scripts/lib/work-observation.mjs';
+import { sha256 } from './scripts/lib/target.mjs';
+try {
+  const ledger = projectLedger(readLedger(process.argv[2]));
+  const job = { project: sha256('example-project'), workId: 'sample', ledger };
+  if (ledger !== null) Object.assign(job, {
+    category: 'product', difficulty: 'specified', inventoryComplete: false,
+    outcomeHistory: [{ at: Date.parse('2026-12-15T18:00:00+09:00'), outcome: 'unaccepted' }],
+    attempts: [{ id: 'trial1', targetId: sha256('example-target'),
+      usage: { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete: false,
+        rows: [{ id: sha256('example-response'), at: Date.parse('2026-12-15T14:00:00+09:00'),
+          counts: { input: 100, output: 20 } }] } }],
+  });
+  console.log(JSON.stringify({ schemaVersion: 1, scopeId: sha256('example-scope'),
+    window: { kind: 'daily', endDate: '2026-12-16' }, inventoryComplete: false, jobs: [job] }));
+} catch {
+  process.stderr.write('Unable to prepare team observation.\n');
+  process.exitCode = 2;
+}
+'@ | node --input-type=module - $approvedLedgerDirectory | node scripts/observe-team.mjs --from-work
+```
+
+この例で `trial1` が記録時刻を含み、かつ重複がなければ観測小計は120、取得が部分的なので確定合計は `null`。読み取りエラーや対応の不一致があれば処理を止め、取得できないと確認した台帳だけを明示的に `null` として再集計する。
+
+| 項目 | `--from-work` の契約 |
+| --- | --- |
+| 集計範囲 | 従来の `schemaVersion:1, scopeId, inventoryComplete, comparison?` と `jobs` 配列。下記の `records` 形式とは混ぜない。標準入力・上限・終了値は共通 |
+| 期間 | `window:{kind:"daily" または "weekly",endDate:"YYYY-MM-DD"}` と従来の `period` のどちらか一方。締め日は JST 06:00、日次は前日から、週次は前週水曜から。週次は水曜締めのみ。終了時刻ちょうどのイベントは次期。復旧や訂正には明示期間も使える |
+| `jobs[]` | `project, workId, ledger` と、下記の `measurement` の各項目を同じ階層に置く。台帳の `workId` と照合し、試行の時刻・状態・役は台帳を使う。同じ仕事の矛盾や試行 ID の不一致は入力エラー |
+| 台帳取得不能 | `{project, workId, ledger:null}` の3項目だけを渡す。仕事を捏造せず、`intake.issues` に同じ仕事キーと `ledger-unavailable` が残る。期間・比較登録の全件確認を保留し、既知の小計は保持。再取得後は元の行を差し替える |
+| 利用量取得不能 | 該当試行の `usage` を省略する。期間内で出典を特定できない試行に `usage-source-unavailable` と仕事・試行キーを返す。対象不明・包含・競合・期間境界などは `usage.reasons` と受入時の `acceptedLifetimeUsage.reasons` を確認する |
+| 結果と欠測 | `failed` は仕事の失敗、`stopped` は中断、`unaccepted` は未受入、未確認は `unknown`。個々の失敗・停止は `stages` にも残る。再試行の成功や後日の申告があるため、試行結果から仕事の結果や受入を推定しない |
+
+`intake.ledgers` は期間で絞る前の取得済み仕事数。集計結果の `key` は同じ範囲・期間・比較なら従来の入口と共通。欠測や分類別の負担を含め、両入口の結果を足し合わせない。
+
 ## 許可済み記録から作る入力
 
 Node.js 22 で UTF-8 の JSON を標準入力に渡す。終了値0で JSON を1件返す。入力上限は2 MiB。範囲を分ける場合も、原観測の重複照合範囲と期間の被覆を確保する。入力検査に失敗した場合は終了値2と固定のエラーを返す。
@@ -77,7 +128,8 @@ Get-Content -Raw -Encoding utf8 -LiteralPath $approvedObservation | node scripts
 `trends` は毎回出力する。通常の実案件では `measurement.arm` と `match` を両方省略する。いずれかを登録した仕事と `isolated:true` の隔離評価は除外する。`isolated` は指定するなら真偽値。未分類は unknown とし、比較の根拠には使わない。
 
 - `cohorts` はカテゴリ、事前難度ごとの期間内の仕事を受入状態別に数える。受入を確認できた仕事だけで受入までの生トークン、経過時間、本人介入・転記、追跡期間の件数・欠測数・中央値・範囲と必須検証の結果を示す。未受入や失敗の期間負担、過去に受け入れた仕事の追加対応は `groups` と `usage` で確認する。
-- 週次では同一範囲の同じ分類について、対象版が違う仕事も含めて前週と並べる。例えば受入までの量が40、70、欠測の3件なら、中央値55、計測2、欠測1。`inventoryComplete:false` の集計は取得分だけを表す。実測件数、欠測、モデル構成、品質と追跡窓を併記し、回帰や手戻りの詳細は `works` で照合する。
+- Astra 6.3 High の日常利用は `arm`・`match` を付けず、まず `trends.cohorts[].byParent` で見る。例えば `gpt-6.3-astra/high/standard` は、受入前に開始した親試行がその条件で揃った仕事。**子や検査も含む仕事全体**の受入までの統計であり、親単独の利用量ではない。速度欠測は末尾 `unknown`、条件混在は `mixed`、全試行の照合不足・親不在・親のモデルや強度の欠測は `unknown` に分ける。受入後に開始した試行は親条件を変えない。未受入の試行条件は `works[].trials` で確認する。比較群 C は従来どおり隔離した Medium、B63 は難題担当の版を変える群。
+- 週次では同一範囲の同じ分類について、対象版が違う仕事も含めて前週と並べる。例えば受入までの量が40、70、欠測の3件なら、中央値55、計測2、欠測1。`inventoryComplete:false` の集計は取得分だけを表す。実測件数、欠測、モデル構成、品質と追跡窓を併記し、回帰や手戻りの詳細は、親試行が前期に終わった場合も `byParent` の各区分の `workKeys` を `works[].key` に対応させて照合する。
 - 傾向から削減率や因果効果を算出せず、採否・改善候補に使わない。異なるモデルを含む生トークンは参考値。厳密比較に使える資料がない場合も通常の観測を続けられる。
 
 ## 同一対象の厳密比較と判断
@@ -92,4 +144,4 @@ Get-Content -Raw -Encoding utf8 -LiteralPath $approvedObservation | node scripts
 
 06:00の日次は、出力の `key` と元の観測識別子を照合に使う。同一区間と比較の訂正は既存行を更新する。18:00のDotが参照した計上分は各試行や集計の `observationKeys` で照合する。受入までの集計も計上した原観測キーを保持し、受入日に前日以前の利用量を再計上することを防げる。同じ元観測を含む集計は足し合わせず、原記録を一つに揃えて再集計する。水曜は元の観測から週次の期間を再計算する。日次で未割当だった累積区間も週の内部なら週次で計上できる。
 
-19:05の既存評価には `candidate` があり、元の仕事と悪化の証拠を確認できた場合に最大1件を渡す。候補は悪化が確認された1対を根拠にし、原因とその対の元の仕事で識別する。同じ対から出る候補キーは集計範囲や同時に観測した別の対に依存しない。既存記録で候補キーを照合し、承認・採否・停止手順に従う。観測コマンドは追記、通知、起動を行わない。既存ジョブが結果を読む接続と、許可済み実データの投影は運用側で必要。未接続の間は許可済みの投影を手動で集計できる。共有は既存の公開承認に従う。
+19:05の既存評価には `candidate` があり、元の仕事と悪化の証拠を確認できた場合に最大1件を渡す。候補は悪化が確認された1対を根拠にし、原因とその対の元の仕事で識別する。同じ対から出る候補キーは集計範囲や同時に観測した別の対に依存しない。既存記録で候補キーを照合し、承認・採否・停止手順に従う。観測コマンドは追記、通知、起動を行わない。既存ジョブ側での読み取りと公開には既存の承認範囲を適用する。

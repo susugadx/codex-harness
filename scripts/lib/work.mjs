@@ -214,77 +214,299 @@ function findingKey(ref, workId, targetId) {
       Number.isSafeInteger(ref.number) && ref.number > 0) return ref.attemptId + ':' + ref.number;
 }
 
-function checkDispositions(dispositions, workId, targetId, findings, independentAgents, problems) {
+const sources = [...checks, 'local-review', 'cloud-review'];
+const commitId = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const externalSeverity = value => ['major','minor','P0','P1','P2','P3'].includes(value);
+const rawReference = value => hasText(value) && value === value.trim();
+
+// 同じ位置でも転記が矛盾する間は両方を保持し、原文との照合を待つ。
+function reviewKey(ref) {
+  return JSON.stringify([ref.source, ref.targetId, ref.attemptId, ref.head, ref.rawRef, ref.number,
+    ref.severity, ref.cause, ref.location, ref.condition]);
+}
+
+function originalPosition(ref) {
+  return JSON.stringify([ref?.rawRef, ref?.number]);
+}
+
+// ローカルの検証 ID だけが変わっても同じコミット上の Cloud 所見は直らない。
+function changedSinceFinding(ref, targetId, head) {
+  return ref.targetId !== targetId && (ref.source !== 'cloud-review' || ref.head !== head);
+}
+
+function sameFixTarget(a, b, targetId, head) {
+  return changedSinceFinding(a, targetId, head) && a.targetId === b.targetId &&
+    (!a.head || !b.head || a.head === b.head);
+}
+
+function validPrevious(ref, work) {
+  if (!sources.includes(ref?.source) || ref.workId !== work.workId || !digest(ref.targetId) ||
+      !rawReference(ref.rawRef) ||
+      !Number.isSafeInteger(ref.number) || ref.number < 1) return false;
+  if (checks.includes(ref.source)) {
+    return ref.head === undefined && ['major', 'minor'].includes(ref.severity) &&
+      work.attempts.some(a => a.id === ref.attemptId && a.role === ref.source && a.targetId === ref.targetId);
+  }
+  return ref.attemptId === undefined && externalSeverity(ref.severity) &&
+    (ref.source === 'cloud-review' ? commitId(ref.head) : ref.head === undefined);
+}
+
+// 検査の成否と読み取れた原所見は別に扱う。複数 task の一つでも不足なら件数は未確定。
+function reviewInventory(work, targetId, reviews, findings, problems) {
+  const { head, mapping, local, cloud, ci, previous } = reviews ?? {};
+  const bySource = Object.fromEntries(sources.map(name => [name, 0]));
+  const originals = new Map();
+  const carried = new Set();
+  const prior = new Map();
+  function missing(name) {
+    bySource[name] = null;
+  }
+  function collect(name, reply) {
+    const rawRef = reply?.rawRef;
+    if (!rawReference(rawRef) || !Array.isArray(reply.findings)) {
+      problems.push(name + ' の原文参照または所見一覧なし');
+      missing(name);
+      return false;
+    }
+    const owner = originals.get(rawRef);
+    if (owner) {
+      problems.push(name + ' の原文参照が重複');
+      missing(owner);
+      missing(name);
+    } else originals.set(rawRef, name);
+    let complete = reply.count === reply.findings.length;
+    for (const [index, f] of reply.findings.entries()) {
+      const role = checks.includes(name);
+      if (!(role ? ['major', 'minor'].includes(f?.severity) : externalSeverity(f?.severity))) {
+        complete = false;
+        continue;
+      }
+      const ref = { source:name, workId:work.workId, targetId:reply.targetId, rawRef, number:index+1,
+        severity:f.severity, cause:hasText(f.cause) ? f.cause : null };
+      if (role) {
+        ref.attemptId = reply.attemptId;
+        ref.location = hasText(f.location) ? f.location : null;
+        ref.condition = hasText(f.condition) ? f.condition : null;
+      }
+      if (!ref.cause || (role && !validRoleFinding(ref))) complete = false;
+      if (name === 'cloud-review') ref.head = reply.head;
+      findings.set(reviewKey(ref), ref);
+    }
+    if (!complete) {
+      problems.push(name + ' の所見件数不一致または必須項目不足');
+      missing(name);
+    } else if (bySource[name] !== null) bySource[name] += reply.count;
+    return complete;
+  }
+  function external(name, report, current, complete) {
+    const attributable = report?.verified === true && report.readOk === true &&
+      report.workId === work.workId && digest(report.targetId) &&
+      (name !== 'cloud-review' || commitId(report.head));
+    if (attributable) collect(name, report);
+    if (!attributable || !current || report.targetId !== targetId) {
+      problems.push(name + ' の最新対象の証拠なし');
+      missing(name);
+      return;
+    }
+    if (report.complete !== true || !complete) {
+      problems.push(name + ' の検査未完了または実行条件不足');
+      missing(name);
+    }
+  }
+  function carryForward() {
+    if (!Array.isArray(previous)) {
+      problems.push('過去の未解決所見一覧なし');
+      return;
+    }
+    const seen = new Set();
+    for (const ref of previous) {
+      if (!validPrevious(ref, work)) {
+        problems.push('過去の所見参照が不正');
+        continue;
+      }
+      if (!hasText(ref.cause) || (checks.includes(ref.source) && !validRoleFinding(ref))) {
+        problems.push('持ち越した所見の転記不足');
+      }
+      // 同じ Cloud 原文を同じ HEAD で照合した場合だけ、現行の検証 ID で処置を取り直す。
+      const current = ref.source === 'cloud-review' && ref.head === head && digest(targetId) &&
+        cloud?.targetId === targetId && cloud.rawRef === ref.rawRef ? { ...ref, targetId } : ref;
+      const key = reviewKey(current);
+      const owner = originals.get(ref.rawRef);
+      const origin = JSON.stringify([ref.source, ref.head ?? ref.targetId, ref.attemptId]);
+      const previousOrigin = prior.get(ref.rawRef);
+      const same = isDeepStrictEqual(current, findings.get(key));
+      const position = originalPosition(ref);
+      if (seen.has(position) || (owner && !same) || (previousOrigin && previousOrigin !== origin)) {
+        problems.push('過去の所見参照が重複または原文と不一致');
+        if (owner) missing(owner);
+      }
+      prior.set(ref.rawRef, origin);
+      if (!same) {
+        findings.set(reviewKey(ref), ref);
+        carried.add(reviewKey(ref));
+      }
+      seen.add(position);
+    }
+  }
+  if (!validId(work.workId) || !commitId(head) || mapping?.head !== head ||
+      mapping.targetId !== targetId || !hasText(mapping.evidence)) problems.push('検証対象と最新 HEAD の対応不足');
+  if (!commitId(head) || ci?.head !== head || ci.passed !== true || !hasText(ci.evidence))
+    problems.push('最新 HEAD の必須 CI 未確認');
+  external('local-review', local, true, local?.model === 'gpt-6.2-sol' && local.effort === 'high' &&
+    local.fullInput === true && local.exit === 0);
+  external('cloud-review', cloud, commitId(head) && cloud?.head === head,
+    cloud?.thorough === true && hasText(cloud.settingRef));
+  return { head, bySource, collect, missing, carryForward, carried,
+    isOriginal: ref => originals.has(ref) || prior.has(ref) };
+}
+
+// 再確認する原文と、判断が相互に関係する重複を一緒に残す。
+// 位置の一致は保存だけに使う。処置には参照全体の一致と直接の重複先が必要。
+function carryRelated(items) {
+  const links = new Map();
+  const keep = new Set();
+  function connect(a, b) {
+    if (!links.has(a)) links.set(a, []);
+    links.get(a).push(b);
+  }
+  for (const item of items) {
+    const key = originalPosition(item.finding);
+    if (!item.resolved || item.action === 'accept') keep.add(key);
+    if (item.action === 'duplicate' && item.duplicateOf) {
+      const other = originalPosition(item.duplicateOf);
+      connect(key, other);
+      connect(other, key);
+    }
+  }
+  // Set の走査中に追加した位置も一度だけたどる。
+  for (const key of keep) for (const other of links.get(key) ?? []) keep.add(other);
+  return items.filter(item => keep.has(originalPosition(item.finding))).map(item => item.finding);
+}
+
+function checkDispositions(dispositions, workId, targetId, findings, independentAgents, problems, inventory) {
   const summary = { total: findings.size, nonBlocking: 0, deferred: 0, accepted: 0 };
   if (!Array.isArray(dispositions)) {
     problems.push('所見の処置一覧が不正');
-    return summary;
+    if (!inventory) return summary;
+    dispositions = [];
+  }
+  function label(key) {
+    if (!inventory) return key;
+    const { source, rawRef, number } = findings.get(key);
+    return source + ' ' + rawRef + ' #' + number;
+  }
+  function keyFor(ref) {
+    if (!inventory) return findingKey(ref, workId, targetId);
+    if (!ref) return;
+    const key = reviewKey(ref);
+    if (isDeepStrictEqual(findings.get(key), ref)) return key;
   }
   const records = new Map();
   for (const d of dispositions) {
-    const key = findingKey(d?.finding, workId, targetId);
+    const key = keyFor(d?.finding);
     if (!findings.has(key)) {
       problems.push('処置に別対象または不明な所見の参照あり');
       continue;
     }
     if (records.has(key)) {
-      problems.push('所見 ' + key + ' の処置が重複');
+      problems.push('所見 ' + label(key) + ' の処置が重複');
       records.set(key, null);
     } else {
       records.set(key, d);
     }
   }
 
+  // 原文・対象・検査・処置一覧の整合性が揃った時点を境にする。
+  // 個別判断の不足は他の所見の処置を無効にしない。
+  const canResolve = !inventory || problems.length === 0;
   const valid = new Map();
-  for (const [key, severity] of findings) {
+  for (const [key, { severity }] of findings) {
     if (!records.has(key)) {
-      problems.push('所見 ' + key + ' の処置なし');
+      problems.push('所見 ' + label(key) + ' の処置なし');
       continue;
     }
     const d = records.get(key);
-    if (!d) continue;
-    if (d.status !== 'non-blocking' || !['refute', 'duplicate', 'defer', 'accept'].includes(d.action) ||
+    if (!d || !canResolve) continue;
+    const olderTarget = inventory?.carried.has(key) && d.finding.targetId !== targetId;
+    const olderHead = inventory?.carried.has(key) && d.finding.source === 'cloud-review' &&
+      d.finding.head !== inventory.head;
+    // 必須かどうかと、提出された証拠が正しいかどうかは別に照合する。
+    const checkTarget = olderTarget || olderHead || Object.hasOwn(d, 'verifiedTargetId');
+    const checkHead = olderHead || Object.hasOwn(d, 'verifiedHead');
+    if (inventory && ((checkTarget && d.verifiedTargetId !== targetId) ||
+        (checkHead && d.verifiedHead !== inventory.head))) {
+      problems.push('所見 ' + label(key) + ' の最新対象での再検証なし');
+      continue;
+    }
+    const fixed = inventory?.carried.has(key) && changedSinceFinding(d.finding, targetId, inventory.head) &&
+      d.action === 'fix' && d.status === 'fixed';
+    const nonBlocking = d.status === 'non-blocking' && ['refute', 'duplicate', 'defer', 'accept'].includes(d.action);
+    if ((!fixed && !nonBlocking) ||
         ![d.requirement, d.condition, d.impact, d.evidence, d.decidedBy].every(hasText) ||
         (d.action === 'accept' && !hasText(d.remainingImpact))) {
-      problems.push('所見 ' + key + ' の非ブロッカー判断または根拠が不足');
+      problems.push('所見 ' + label(key) + ' の非ブロッカー判断または根拠が不足');
       continue;
     }
     const { confirmation: c, ...decision } = d;
-    if (severity === 'major' || d.action === 'accept' || c !== undefined) {
+    if ((!fixed && ['major', 'P0', 'P1', 'P2'].includes(severity)) || d.action === 'accept' || c !== undefined) {
       if (c?.confirmed !== true || !isDeepStrictEqual(c.decision, decision) ||
           !independentAgents.has(c.attemptId) || independentAgents.get(c.attemptId) !== c.agent ||
-          c.agent === d.decidedBy.trim() || !hasText(c.evidence)) {
-        problems.push('所見 ' + key + ' の有効な独立確認なし');
+          c.agent === d.decidedBy.trim() || !hasText(c.evidence) ||
+          inventory?.isOriginal(c.evidence.trim())) {
+        problems.push('所見 ' + label(key) + ' の有効な独立確認なし');
         continue;
       }
     }
     valid.set(key, d);
   }
 
+  const resolved = new Set();
   for (const [key, d] of valid) {
     if (d.action === 'duplicate') {
       // 非重複の有効な処置に直接結ぶ。連鎖や循環は採用しない。
-      const original = valid.get(findingKey(d.duplicateOf, workId, targetId));
-      if (!original || original.action === 'duplicate') {
-        problems.push('所見 ' + key + ' の重複先に有効な処置なし');
+      const original = valid.get(keyFor(d.duplicateOf));
+      // 旧版の修正を理由に、新版での再発を解決済みにしない。
+      if (!original || original.action === 'duplicate' || (inventory &&
+          (original.finding.cause !== d.finding.cause ||
+           (original.action === 'fix' && !sameFixTarget(d.finding, original.finding, targetId, inventory.head))))) {
+        problems.push('所見 ' + label(key) + ' の重複先に有効な処置なし');
         continue;
       }
       if (d.confirmation) {
         const { confirmation, ...originalDecision } = original;
         if (!isDeepStrictEqual(d.confirmation.originalDecision, originalDecision)) {
-          problems.push('所見 ' + key + ' の重複先の処置に独立確認なし');
+          problems.push('所見 ' + label(key) + ' の重複先の処置に独立確認なし');
           continue;
         }
       }
     }
-    summary.nonBlocking++;
+    resolved.add(key);
+    if (d.action !== 'fix') summary.nonBlocking++;
     if (d.action === 'defer') summary.deferred++;
     if (d.action === 'accept') summary.accepted++;
   }
-  return summary;
+  if (!inventory) return summary;
+  const items = Array.from(findings, ([key, finding]) => {
+    const d = records.get(key);
+    return { finding, carried:inventory.carried.has(key), resolved:resolved.has(key),
+      status:d?.status ?? null, action:d?.action ?? null, decidedBy:d?.decidedBy ?? null,
+      ...(d?.action === 'accept' && { remainingImpact:d.remainingImpact }),
+      ...(d?.action === 'duplicate' && { duplicateOf:d.duplicateOf }) };
+  });
+  const pending = items.filter(item => !item.resolved);
+  return { ...summary, head:inventory.head, bySource:inventory.bySource, items,
+    fixed:resolved.size - summary.nonBlocking,
+    unresolved:pending.map(item => item.finding),
+    carryForward:carryRelated(items),
+    outcome:problems.length ? 'blocked' : items.length ? 'justified' : 'zero' };
 }
 
-export function finish({ work, targetId, tests, roles, requiredTests, outstanding = [], findingDispositions }) {
+function validRoleFinding(f) {
+  return ['major','minor'].includes(f?.severity) && [f.location,f.condition].every(hasText);
+}
+
+export function finish(input) {
+  const { work, targetId, tests, roles, requiredTests, outstanding = [], findingDispositions } = input;
   const problems = [...outstanding];
   if (!digest(targetId)) problems.push('対象未特定');
   if (!Array.isArray(requiredTests) || !requiredTests.length || !Array.isArray(tests) ||
@@ -307,30 +529,51 @@ export function finish({ work, targetId, tests, roles, requiredTests, outstandin
   for (const a of latest.values()) if (!ready.has(a.id)) problems.push('未完了の担当または古い依存あり');
   const causes = new Set();
   const findings = new Map();
+  const inventory = Object.hasOwn(input, 'reviews')
+    ? reviewInventory(work, targetId, input.reviews, findings, problems) : null;
   const independentAgents = new Map();
   for (const name of checks) {
     // 追加の分担検査で必須の全体検査を置き換えない。
-    if (!latest.has(name + '/' + name)) problems.push(name + ' の有効な独立証拠なし');
+    if (!latest.has(name + '/' + name)) {
+      problems.push(name + ' の有効な独立証拠なし');
+      inventory?.missing(name);
+    }
   }
-  for (const last of latest.values()) {
+  const checkAttempts = [...latest.values()].filter(a => checks.includes(a.role));
+  if (inventory && (!Array.isArray(roles) || roles.length !== checkAttempts.length))
+    problems.push('最新の担当試行と応答の件数不一致');
+  const matches = (reply, attempt) => reply?.verified === true && reply.readOk === true &&
+    reply.workId === work.workId && reply.role === attempt.role && reply.targetId === attempt.targetId &&
+    reply.agent === attempt.agent;
+  if (inventory && Array.isArray(roles)) {
+    for (const reply of roles) {
+      const attempt = work.attempts.find(a => a.id === reply?.attemptId);
+      if (attempt && checks.includes(attempt.role) && !checkAttempts.includes(attempt) && matches(reply, attempt)) {
+        inventory.collect(attempt.role, reply);
+        inventory.missing(attempt.role);
+        problems.push('旧担当の応答を最新の検査として使用不可');
+      }
+    }
+  }
+  for (const last of checkAttempts) {
     const name = last.role;
-    if (!checks.includes(name)) continue;
     const replies = Array.isArray(roles) ? roles.filter(r => r?.attemptId === last.id) : [];
     const r = replies[0];
     // 所見の帰属と、独立検査として採用できるかは別々に照合する。
-    if (last.targetId !== targetId || replies.length !== 1 ||
-        r?.verified !== true || r.readOk !== true || r.workId !== work.workId ||
-        r.role !== name || r.targetId !== targetId || r.agent !== last.agent) {
+    if (last.targetId !== targetId || replies.length !== 1 || !matches(r, last)) {
+      if (inventory) for (const reply of replies.filter(reply => matches(reply, last))) inventory.collect(name, reply);
+      inventory?.missing(name);
       problems.push(name + ' の有効な独立証拠なし'); continue;
     }
     let complete = r.incomplete === false && Array.isArray(r.findings);
-    const entries = Array.isArray(r.findings) ? r.findings.entries() : [];
-    for (const [index, f] of entries) {
-      if (!['major','minor'].includes(f?.severity) || ![f.location,f.condition].every(hasText)) {
-        complete = false;
-        continue;
+    if (inventory) {
+      if (!inventory.collect(name, r)) complete = false;
+      if (!complete || !ready.has(last.id) || used.has(r.agent)) inventory.missing(name);
+    } else if (Array.isArray(r.findings)) {
+      for (const [index, f] of r.findings.entries()) {
+        if (!validRoleFinding(f)) complete = false;
+        else if (findingDispositions !== undefined) findings.set(last.id + ':' + (index + 1), f);
       }
-      if (findingDispositions !== undefined) findings.set(last.id + ':' + (index + 1), f.severity);
     }
     if (last.state !== 'completed' || used.has(r.agent)) {
       problems.push(name + ' の有効な独立証拠なし'); continue;
@@ -339,13 +582,14 @@ export function finish({ work, targetId, tests, roles, requiredTests, outstandin
     if (!complete) {
       problems.push(name + ' の必須項目未検証'); continue;
     }
-    if (findingDispositions === undefined) {
+    if (!inventory && findingDispositions === undefined) {
       for (const f of r.findings) if (f.severity === 'major') causes.add(JSON.stringify([f.location,f.condition]));
     } else if (ready.has(last.id)) independentAgents.set(last.id, r.agent);
   }
   if (causes.size) problems.push('重大所見 ' + causes.size + ' 件');
-  const findingSummary = findingDispositions === undefined ? undefined :
-    checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems);
+  inventory?.carryForward();
+  const findingSummary = !inventory && findingDispositions === undefined ? undefined :
+    checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems, inventory);
   const unique = [...new Set(problems)];
   return { status: unique.length ? '未完了・判断待ち' : '技術完了・受け入れ待ち', problems: unique,
     resume: unique.length ? '原因・残件を確定し、修正や復旧を確認して必須証拠を取り直す' : null,

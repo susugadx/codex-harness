@@ -18,6 +18,10 @@ const classification = (value, values) => {
 };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+export function observationWorkKey(project, workId) {
+  if (!digest(project) || !validId(workId)) throw new Error('invalid work identity');
+  return hash(project, workId);
+}
 const roles = ['parent', 'worker', 'explorer', 'harness-qa', 'harness-reviewer'];
 const externalRoles = ['local-review', 'cloud-review', 'ci'];
 const classes = ['bounded', 'specified', 'shared-contract', 'unknown-cause'];
@@ -133,7 +137,8 @@ function outcomeHistory(entries = [], start) {
 
 function normalizeRecord(record) {
   const { project, work, measurement = {} } = record ?? {};
-  if (!digest(project) || !validId(work?.workId) || !timestamp(work.start) ||
+  const key = observationWorkKey(project, work?.workId);
+  if (!timestamp(work.start) ||
       !Array.isArray(work.attempts) || !object(measurement)) {
     throw new Error('invalid work record');
   }
@@ -178,7 +183,7 @@ function normalizeRecord(record) {
     throw new Error('invalid work timing or acceptance');
   }
   return {
-    key: hash(project, work.workId), start: work.start,
+    key, start: work.start,
     category: classification(measurement.category, ['product', 'harness']),
     difficulty: classification(measurement.difficulty, classes),
     acceptedAt, acceptedTarget: acceptedAt === null ? null : measurement.acceptedTarget,
@@ -534,6 +539,30 @@ function comparison(works, plan, inventoryComplete, { reusedMatches, assignedPla
     unresolvedMajor, regressionsPresent, sharedRegression, adverseEvidence };
 }
 
+// 受入日の試行だけでは、それ以前の親の交代や条件の混在を見落とす。
+function parentTrendKey({ work, usageRuns }) {
+  const parents = usageRuns.filter(run => run.role === 'parent');
+  if (!work.complete || !parents.length || parents.some(run => !run.model || !run.effort)) return 'unknown';
+  const first = parents[0];
+  const speeds = new Set(parents.map(run => run.speed).filter(Boolean));
+  if (speeds.size > 1 || parents.some(run => run.model !== first.model || run.effort !== first.effort)) return 'mixed';
+  return [first.model, first.effort, parents.every(run => run.speed) ? first.speed : 'unknown'].join('/');
+}
+
+function acceptedMetrics(accepted) {
+  const metric = select => statistics(accepted.map(select));
+  const checks = state => accepted.filter(({ work }) => work.requiredChecks === state).length;
+  return {
+    acceptedLifetimeTokens: metric(report => report.lifetime.total?.total ?? null),
+    elapsedThroughAcceptanceMs: metric(report => report.view.elapsedThroughAcceptanceMs),
+    interventions: metric(report => report.work.interventions),
+    transcriptions: metric(report => report.work.transcriptions),
+    checks: { passed: checks('passed'), failed: checks('failed'), missing: checks(null) },
+    // 追跡期間が異なる回帰件数は合算しない。
+    followupMs: metric(report => report.work.qualityFollowupMs),
+  };
+}
+
 // 比較への登録や隔離評価がない実案件に限定する。比較資格・改善候補はここから決めない。
 function operationalTrends(reports, inventoryComplete) {
   const ordinary = reports.filter(({ work }) => !work.isolated && work.arm === null && work.match === null);
@@ -551,17 +580,13 @@ function operationalTrends(reports, inventoryComplete) {
   const cohorts = [...groups.keys()].sort().map(key => {
     const [category, difficulty] = key.split('/');
     const { outcomes, accepted } = groups.get(key);
-    const metric = select => statistics(accepted.map(select));
-    const checks = state => accepted.filter(({ work }) => work.requiredChecks === state).length;
+    const parents = Map.groupBy(accepted, parentTrendKey);
     return {
-      category, difficulty, outcomes,
-      acceptedLifetimeTokens: metric(report => report.lifetime.total?.total ?? null),
-      elapsedThroughAcceptanceMs: metric(report => report.view.elapsedThroughAcceptanceMs),
-      interventions: metric(report => report.work.interventions),
-      transcriptions: metric(report => report.work.transcriptions),
-      checks: { passed: checks('passed'), failed: checks('failed'), missing: checks(null) },
-      // 追跡期間が異なる回帰件数は合算しない。
-      followupMs: metric(report => report.work.qualityFollowupMs),
+      category, difficulty, outcomes, ...acceptedMetrics(accepted),
+      byParent: Object.fromEntries([...parents.keys()].sort().map(setting => {
+        const members = parents.get(setting);
+        return [setting, { ...acceptedMetrics(members), workKeys: members.map(r => r.work.key).sort() }];
+      })),
     };
   });
   return { inventoryComplete, cohorts };

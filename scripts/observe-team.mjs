@@ -1,4 +1,5 @@
 import { observeTeam } from './lib/team-observation.mjs';
+import { observeWorkRecords } from './lib/work-observation.mjs';
 
 const limit = 2 * 1024 * 1024;
 try {
@@ -10,7 +11,10 @@ try {
     chunks.push(chunk);
   }
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-  const report = observeTeam(input);
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 1 || args[0] !== '--from-work')) throw new Error('unknown option');
+  if (!args.length && input?.jobs !== undefined) throw new Error('work input requires --from-work');
+  const report = args.length ? observeWorkRecords(input) : observeTeam(input);
   process.stdout.write(JSON.stringify(report) + '\n');
 } catch {
   // 入力の文字列・エラー詳細には端末や会話の情報が含まれ得る。

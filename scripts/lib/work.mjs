@@ -187,7 +187,10 @@ export function readLedger(directory) {
   const file = path.join(root, 'work.json');
   const stat = lstatSync(file,{throwIfNoEntry:false});
   if (stat && !stat.isFile()) throw new Error('expected ledger file');
-  return stat ? JSON.parse(readFileSync(file,'utf8')) : null;
+  if (!stat) return null;
+  const work = JSON.parse(readFileSync(file,'utf8'));
+  if (work === null) throw new Error('invalid ledger');
+  return work;
 }
 
 // 親が管理する専用ディレクトリ。古いロックは先行処理の終了を確認してから手動で回収する。

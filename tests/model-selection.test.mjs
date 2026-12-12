@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { agentRecommendation, astraProbeStatus } from '../scripts/lib/model-selection.mjs';
+
+const candidate = { model: 'gpt-6.3-astra', effort: 'high' };
+const probe = {
+  environment: 'desktop-1', availability: 'selectable',
+  request: { ...candidate, role: 'explorer', attempt: 'probe-1' },
+  launch: { state: 'started', child: 'child-1', attempt: 'probe-1', turn: 'turn-1' },
+  saved: { ...candidate, child: 'child-1', turn: 'turn-1' },
+  acceptance: { accepted: true, attempt: 'probe-1', turn: 'turn-1' },
+};
+const hard = { role: 'worker', difficulty: 'hard', environment: 'desktop-1' };
+
+test('確認済みの同じ実行環境でだけ Astra 6.3 を候補にする', () => {
+  assert.deepEqual(agentRecommendation({ ...hard, probe }), { ...candidate, probeStatus: 'verified' });
+  assert.equal(agentRecommendation({ ...hard, probe, environment: 'desktop-2' }).model, 'gpt-6.2-astra');
+  assert.equal(agentRecommendation({ ...hard, probe: { environment: probe.environment, availability: 'unsupported' } }).model, 'gpt-6.2-astra');
+  assert.equal(agentRecommendation({ ...hard }).probeStatus, 'unobserved');
+  const listedOnly = { environment: probe.environment, availability: 'selectable' };
+  assert.deepEqual(agentRecommendation({ ...hard, probe: listedOnly }),
+    { model: 'gpt-6.2-astra', effort: 'high', probeStatus: 'unobserved' });
+});
+
+test('候補一覧・要求・起動・保存・成果受入の違いを保持して保留する', () => {
+  for (const [override, expected] of [
+    [{ availability: 'blocked' }, 'blocked'],
+    [{ request: null }, 'unverified'],
+    [{ launch: { state: 'failed', attempt: 'probe-1' } }, 'launch-failed'],
+    [{ availability: undefined, launch: { state: 'failed', attempt: 'probe-1' } }, 'launch-failed'],
+    [{ availability: 'unsupported' }, 'mismatch'],
+    [{ launch: { state: 'failed', attempt: 'old-attempt' } }, 'mismatch'],
+    [{ saved: null }, 'missing-turn'],
+    [{ saved: { ...probe.saved, child: 'other-child' } }, 'mismatch'],
+    [{ saved: { ...probe.saved, effort: 'medium' } }, 'mismatch'],
+    [{ saved: { ...probe.saved, model: 'gpt-6.2-astra' } }, 'mismatch'],
+    [{ acceptance: null }, 'unverified'],
+    [{ acceptance: { ...probe.acceptance, turn: 'old-turn' } }, 'unverified'],
+    [{ saved: { ...probe.saved, turn: 'old-turn' } }, 'mismatch'],
+    [{ launch: { ...probe.launch, attempt: 'old-attempt' } }, 'mismatch'],
+    [{ launch: { ...probe.launch, model: 'gpt-6.2-astra' } }, 'mismatch'],
+  ]) {
+    assert.equal(astraProbeStatus(probe.environment, { ...probe, ...override }), expected);
+    assert.deepEqual(agentRecommendation({ ...hard, probe: { ...probe, ...override } }), { model: null, reason: expected });
+  }
+});
+
+test('親の明示した xhigh と Sol high の独立検査を維持する', () => {
+  assert.deepEqual(agentRecommendation({ role: 'parent', parentEffort: 'xhigh', probe }),
+    { model: 'gpt-6.2-sol', effort: 'xhigh' });
+  for (const role of ['harness-qa', 'harness-reviewer', 'local-review']) {
+    assert.deepEqual(agentRecommendation({ role, probe }), { model: 'gpt-6.2-sol', effort: 'high' });
+  }
+});
+
+test('小問は親の直接照会で済み、判明した原因を次の担当へ引き継げる', () => {
+  const role = 'worker';
+  assert.equal(agentRecommendation({ role, difficulty: 'bounded', direct: true }).model, null);
+  assert.equal(agentRecommendation({ role, difficulty: 'bounded' }).model, 'gpt-6-luna');
+  assert.equal(agentRecommendation({ role, difficulty: 'specified' }).model, 'gpt-6.1-terra');
+  assert.equal(agentRecommendation({ role, difficulty: 'complex' }).model, 'gpt-6.2-sol');
+  assert.equal(agentRecommendation({ ...hard, probe }).model, 'gpt-6.3-astra');
+});

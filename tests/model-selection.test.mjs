@@ -45,11 +45,29 @@ test('候補一覧・要求・起動・保存・成果受入の違いを保持�
   }
 });
 
-test('親の明示した xhigh と Sol high の独立検査を維持する', () => {
-  assert.deepEqual(agentRecommendation({ role: 'parent', parentEffort: 'xhigh', probe }),
-    { model: 'gpt-6.2-sol', effort: 'xhigh' });
+test('親の選択を維持し、子の確認状態や推奨で補完しない', () => {
+  const parent = { role: 'parent', parentModel: candidate.model, parentEffort: 'high' };
+  assert.deepEqual(agentRecommendation(parent), candidate);
+  for (const parentModel of [candidate.model, 'gpt-6.2-sol']) {
+    for (const parentEffort of ['medium', 'high', 'xhigh']) {
+      assert.deepEqual(agentRecommendation({ ...parent, parentModel, parentEffort, parentSpeed: 'fast', probe }),
+        { model: parentModel, effort: parentEffort, speed: 'fast' });
+    }
+  }
+  for (const invalid of [{ parentModel: undefined }, { parentEffort: '' }, { parentSpeed: null },
+    { parentSpeed: ' ' }, { parentModel: 42 }, { parentEffort: ' high' }]) {
+    assert.throws(() => agentRecommendation({ ...parent, ...invalid }), /parent selection required/);
+  }
+});
+
+test('難題も親が直接担当でき、独立検査は Sol high を維持する', () => {
+  assert.throws(() => agentRecommendation({ ...hard, difficulty: 'unknown', direct: true }), /invalid task difficulty/);
+  for (const role of ['worker', 'explorer']) {
+    assert.deepEqual(agentRecommendation({ ...hard, role, direct: true }),
+      { model: null, reason: 'parent-direct' });
+  }
   for (const role of ['harness-qa', 'harness-reviewer', 'local-review']) {
-    assert.deepEqual(agentRecommendation({ role, probe }), { model: 'gpt-6.2-sol', effort: 'high' });
+    assert.deepEqual(agentRecommendation({ role, probe, direct: true }), { model: 'gpt-6.2-sol', effort: 'high' });
   }
 });
 

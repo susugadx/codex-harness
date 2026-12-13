@@ -1,6 +1,15 @@
-# 4経路の所見をまとめて終了判定する
+# 仕事ごとにレビュー経路を固定して終了判定する
 
-[finish](../scripts/lib/work.mjs) に `reviews` を渡すと、QA・独立レビュー・ローカル・Cloud の原所見を同じ処置一覧で照合する。必須テスト、独立した両担当の全体検査と追加 task、依存関係、未回収、`outstanding` の停止条件はそのまま適用する。合格後も本人の受け入れや統合条件の確認が残る。
+[finish](../scripts/lib/work.mjs) は台帳の `reviewMode` で必須経路を決める。どちらの方式でも必須テスト、依存関係、未回収、`outstanding`、最新 HEAD との対応、必要な CI と全所見の処置を照合する。合格後も本人の受け入れや統合条件の確認が残る。
+
+- `newWork('release', { reviewMode: 'two-source' })` はローカルと Cloud の2経路。明示的に移行する GitHub の仕事で使う。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。観測側の対応前はこの方式の記録を旧集計へ渡さない。
+- `four-source` は従来の4経路。作成時の方式指定省略と、方式が記録されていない旧台帳にはこちらを適用する。QA・独立レビューの全体検査と追加 task、独立性、追補の要件を維持する。未取得や役の欠落を理由に2経路に切り替えない。
+
+同じ仕事の途中で方式を変更しない。`newWork`、`readLedger`、`updateLedger` の戻り値をそのまま利用すると、予約・終了判定で方式の書き換えを検知する。不一致の間は保留し、所見の持ち越しと検査実績の範囲は元の方式で照合する。`updateLedger` は保存時に元台帳と照合し、方式欄の追加・削除も拒否する。別に作った写しや外部入力の来歴はそれだけでは判別できない。親が仕事 ID と元台帳の方式を照合する。旧台帳・過去の原文と処置はそのまま保存し、再開時は当時の方式で照合する。両方式の[正常例と失敗例](../tests/review-mode.test.mjs)を参照。
+
+2経路の台帳に登録する役は `parent`、`worker`、`explorer` に限る。対象外の役や不明な役が混入したら追加予約と完了を止める。担当の検査応答が混在する場合も完了を保留する。
+
+台帳に帰属できる原所見は `carryForward` に残し、その役を検査実績に加えない。試行や対象の ID に形式不備があっても、保全した原所見は再投入で落とさない。試行を取り除いた後も混在した持ち越しだけでは処置できない。親が原文・対象と元の仕事を照合し、正しい仕事に所見を戻して処置と移管先を記録する。帰属や処置の確認が済むまで `outstanding` に残す。
 
 ## 使い方
 
@@ -10,9 +19,9 @@
 4. 根拠と必要な追補をそろえた処置を渡し、再び判定する。原文、処置、追補、結果を親の仕事記録に保存する。次の検査では前回の `findingSummary.carryForward`（未解決の `unresolved` と受容した残存不具合、およびそれらと重複関係でつながる元所見・重複所見）を `reviews.previous` に渡す。取得失敗や件数不一致などの未解決事項は復旧まで `outstanding` にも残す。
 
 ```js
-// work・tests・requiredTests・outstanding は従来の入力。roles は下表の項目を加えた最新の全応答。
 const input = {
-  work, targetId, tests, requiredTests, roles, outstanding,
+  work, targetId, tests, requiredTests, outstanding,
+  ...(work.reviewMode !== 'two-source' && { roles }), // 4経路では最新の全担当応答を渡す
   reviews: {
     head, mapping: { targetId, head, evidence: commitCheckRef },
     local, cloud, ci: { head, passed: allRequiredCiPassed, evidence: ciRef },
@@ -51,14 +60,21 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 
 ## 処置と追補
 
-- 処置は `finding` に加えて `status, action, requirement, condition, impact, evidence, decidedBy` を必須とする。確認済みの反証・見送り・受容・重複は `non-blocking` と `refute / defer / accept / duplicate` の組み合わせ。受容には `remainingImpact` を残す。処置済みの受容も次の検査で保存した処置と残存影響を照合し、対象変更時は再検証と独立確認を取り直す。修正確認後は持ち越さない。`fix-required` と `pending` は保留する。
-- major、P0〜P2 の非ブロッカー判断と、重大度を問わず受容には、`confirmation: { decision, attemptId, agent, confirmed: true, evidence }` を添える。`decision` は確認時の処置全体（`confirmation` を除く）の独立した写し。変更時は再確認する。判断者と異なる最新の有効な独立担当の試行・担当 ID、確認結果、原文とは別の追補参照と写しを照合する。判定時に写しを作り直さない。
+- 処置は `finding` に加えて `status, action, requirement, condition, impact, evidence, decidedBy` を必須とする。確認済みの反証・見送り・受容・重複は `non-blocking` と `refute / defer / accept / duplicate` の組み合わせ。受容には `remainingImpact` を残す。処置済みの受容も次の検査で保存した処置と残存影響を照合し、対象変更時は再検証と該当方式の追補を取り直す。修正確認後は持ち越さない。`fix-required` と `pending` は保留する。
+- 2経路では各処置に事実の成立 `established` と今回その所見自体に修正が必須だったかを示す `requiresFix` を真偽値で記録する。反証は両方 false、成立した追加保証の見送りや限定的な既存不具合の受容は true / false。重複は元の成立判断に合わせ、別の修正は不要とする。修正確認は必須なら true / true、任意なら true / false とし、どちらにも同じ再検証を求める。契約違反・回帰・重大な実害は修正し、影響不明や重要な未検証は保留する。
+- major、P0〜P2 の非ブロッカー判断と、重大度を問わず受容には追補が必要。2経路では major、P0〜P2 の修正確認にも追補を付ける。`confirmation.decision` は確認時の処置全体（`confirmation` を除く）の独立した写し。変更時は再確認する。原文とは別の追補参照を `evidence` に記録し、判定時に写しを作り直さない。
+  - 2経路では親が原文、成立条件、契約、反証実験または修正検証と正常対照の操作・結果、残存影響を照合し、処置に `remainingImpact`、追補に `confirmation: { kind: 'parent', decision, targetId, head, localRef, cloudRef, experiment, control, evidence }` を残す。現在の検証 ID・最新 HEAD と両原文の `rawRef` に結ぶ。片方の沈黙を同意とみなさない。
+  - 4経路では `confirmation: { decision, attemptId, agent, confirmed: true, evidence }` を添える。判断者と異なる最新の有効な独立担当の試行・担当 ID、確認結果と写しを照合する。
 - `duplicateOf` は同じ原因の処置済み原所見を直接指す。重複の連鎖・循環、修正済みの別対象の所見（Cloud 同士では異なる報告 HEAD も含む）で再発を閉じる処置は無効。追補が必要な重複では元の処置の写し `confirmation.originalDecision`（追補を除く）も照合し、元の処置が変われば重複側も再確認する。
 - 旧対象の未解決所見と必要な重複元は元の参照を維持する。重複関係とそれぞれの処置も保存し、再検証して渡す。今回の対象で再検証し、処置に `verifiedTargetId` と再検証の根拠を記録する。旧 HEAD の Cloud 所見は、対象 ID が同じでも必ず最新の `verifiedHead` と `verifiedTargetId` の両方で再検証する。どの経路でも、任意で付けた再検証 ID や HEAD も最新のものと照合する。修正を確認した場合は `action: 'fix', status: 'fixed'`。同じ対象の再検査で再掲されなかっただけでは修正済みにできない。Cloud 所見は重複元の修正に依拠する場合も、検証 ID と報告 HEAD が両方変わっていることを必要とする。
 
 ## 結果の読み方
 
-`findingSummary.bySource` は最新の各経路の件数。未取得や不完全な経路は `null`。`total` は帰属できた原所見と持ち越しの合計で、重複元と重複先を別々に数える。`items` は元の参照、持ち越し、採否、解決の成否と重複先を保持する。`nonBlocking` の内数が `accepted` と `deferred`。旧対象での所見の修正確認は `fixed` に分ける。
+方式を記録した台帳では `findingSummary.reviewMode` が仕事の方式を示す。`sourceStatus` は対象外（`not-applicable`）、未実施（`not-run`）、取得・帰属失敗（`unavailable`）、不完全（`incomplete`）、完了（`complete`）を区別する。外部検査が未実施なら項目を省略し、取得できなければ null または `readOk: false` を渡す。`bySource` は対象外の役を含めず、未取得や不完全な経路は `null`、完了した検査は0件を含む実数で示す。方式未記録の旧台帳は再照合でもこの2項目を追加せず、従来の結果を維持する。欠測の内訳は当時の原文で確認する。
+
+複数の task がある経路は、取得・帰属失敗、不完全、未実施、完了の順で優先して示す。担当の試行も応答もない場合は未実施。試行に応答がない場合や、応答を台帳に帰属できない場合は、試行 ID と応答のどちらかで判明した経路に取得・帰属失敗を記録する。経路すら不明なら推測せず全体を保留する。全体検査なしで追加検査だけを実施した場合や、同一応答の二重提出は不完全となる。内訳は原文と `problems` を照合する。
+
+`total` は帰属できた原所見と持ち越しの合計で、重複元と重複先を別々に数える。`items` は元の参照、持ち越し、採否、解決の成否と重複先を保持する。`nonBlocking` の内数が `accepted` と `deferred`。旧対象での所見の修正確認は `fixed` に分ける。
 
 | outcome | 意味 |
 | --- | --- |
@@ -68,4 +84,4 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 
 [回帰試験](../tests/review-evidence.test.mjs)の V76 相当例では、QA・独立・Cloud が各0件でローカル P2 が3件。追補がそろうと `total: 3, nonBlocking: 3, deferred: 2, outcome: 'justified'` となる。
 
-`reviews` 自体を省略した呼び出しは従来の集計・返却形式を維持する。旧方式の外部検査と過去所見は従来どおり親が照合する。新方式の利用中は `reviews` を毎回渡す。台帳に外部レビュー用の担当や観測項目を追加する必要はない。
+4経路の仕事で `reviews` 自体を省略した旧呼び出しは従来の集計・返却形式を維持する。旧方式の外部検査と過去所見は従来どおり親が照合する。2経路では `reviews` を毎回渡す。台帳に外部レビュー用の担当を追加する必要はない。

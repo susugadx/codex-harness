@@ -1,0 +1,539 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
+import { reviewObservation } from '../scripts/lib/review-observation.mjs';
+
+const targetId = '1'.repeat(64);
+const head = '2'.repeat(40);
+const blocked = '未完了・判断待ち';
+const ready = '技術完了・受け入れ待ち';
+
+function evidence(work = newWork('release', { reviewMode: 'two-source' }, 0)) {
+  const common = { workId: work.workId, targetId, verified: true, readOk: true, complete: true, count: 0 };
+  return {
+    work, targetId, requiredTests: ['suite'],
+    tests: [{ name: 'suite', targetId, exit: 0, count: 7, source: 'process' }],
+    reviews: {
+      head, mapping: { head, targetId, evidence: 'tree comparison' },
+      local: { ...common, rawRef: 'local-report', model: 'gpt-6.2-sol', effort: 'high',
+        fullInput: true, exit: 0, findings: [] },
+      cloud: { ...common, rawRef: 'cloud-report', head, thorough: true, settingRef: 'settings', findings: [] },
+      ci: { head, passed: true, evidence: 'CI' }, previous: []
+    },
+    findingDispositions: []
+  };
+}
+
+test('明示した2経路は実施した検査だけを数え、台帳の再読込でも変わらない', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  updateLedger(dir, () => newWork('release', { reviewMode: 'two-source', fixes: 1 }, 0));
+  updateLedger(dir, work => {
+    reserve(work, { id: 'dev', role: 'parent', agent: 'lead', writes: ['src'] }, 1);
+    settle(work, 'dev', 'completed', 2);
+    return work;
+  });
+  const saved = readLedger(dir);
+  assert.equal(saved.reviewMode, 'two-source');
+  assert.deepEqual(saved.attempts.map(a => a.role), ['parent']);
+  for (const role of ['harness-qa', 'harness-reviewer']) {
+    assert.throws(() => reserve(saved, { id: 'other', role, agent: 'other', targetId }), /review mode/);
+  }
+  const result = finish(evidence(saved));
+  assert.equal(result.status, ready);
+  assert.equal(result.findingSummary.outcome, 'zero');
+  assert.equal(result.findingSummary.reviewMode, 'two-source');
+  assert.deepEqual(result.findingSummary.bySource, { 'local-review': 0, 'cloud-review': 0 });
+  assert.deepEqual(result.findingSummary.sourceStatus, {
+    'harness-qa': 'not-applicable', 'harness-reviewer': 'not-applicable',
+    'local-review': 'complete', 'cloud-review': 'complete'
+  });
+  const original = readFileSync(join(dir, 'work.json'));
+  assert.throws(() => updateLedger(dir, w => { delete w.reviewMode; return w; }), /review mode/);
+  assert.deepEqual(readFileSync(join(dir, 'work.json')), original);
+});
+
+test('予算に null を渡した場合は従来どおり予算省略と同じ', () => {
+  assert.deepEqual(newWork('release', null, 0), newWork('release', {}, 0));
+  assert.deepEqual(newWork('release', null, 0).budget, { parallel: 2 });
+});
+
+test('作成・読込・更新から直接利用するときも途中の方式変更を拒否する', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mode-at-use-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const created = newWork('release', { reviewMode: 'four-source' }, 0);
+  const updated = updateLedger(dir, () => structuredClone(created));
+  const legacy = { ...created };
+  delete legacy.reviewMode;
+  const archive = join(dir, 'old');
+  updateLedger(archive, () => legacy);
+  for (const work of [created, updated, readLedger(dir), readLedger(archive)]) {
+    work.reviewMode = 'two-source';
+    assert.equal(finish(evidence(work)).status, blocked);
+    assert.throws(() => reserve(work, { id: 'write', role: 'parent', agent: 'lead' }, 1), /review mode/);
+  }
+  const current = newWork('release', { reviewMode: 'two-source' }, 0);
+  assert.equal(finish(evidence(current)).status, ready);
+  delete current.reviewMode;
+  assert.throws(() => reserve(current, { id: 'qa', role: 'harness-qa', agent: 'qa', targetId }, 1), /review mode/);
+});
+
+test('旧台帳と4経路の担当欠落を救済せず、不明な方式や役の混在も止める', () => {
+  const work = { ...newWork('release', { reviewMode: 'four-source' }, 0) };
+  assert.equal(work.reviewMode, 'four-source');
+  const input = { ...evidence(work), roles: [] };
+  assert.equal(finish(input).status, blocked);
+  delete work.reviewMode;
+  assert.equal(finish(input).status, blocked);
+  assert.ok(!Object.hasOwn(work, 'reviewMode'));
+  for (const reviewMode of [null, '', 'two', undefined]) {
+    assert.throws(() => newWork('release', { reviewMode }), /review mode/);
+    assert.equal(finish({ ...input, work: { ...work, reviewMode } }).status, blocked);
+  }
+  const mixed = evidence();
+  mixed.roles = [{ role: 'harness-qa' }];
+  assert.equal(finish(mixed).status, blocked);
+  reserve(work, { id: 'qa', role: 'harness-qa', agent: 'qa', targetId }, 1);
+  settle(work, 'qa', 'completed', 2);
+  mixed.work.attempts = work.attempts;
+  assert.equal(finish(mixed).status, blocked);
+});
+
+test('2経路の台帳は予約時も再読込後の終了時も親・実装・調査だけを認める', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'allowed-roles-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = evidence();
+  for (const role of ['parent', 'worker', 'explorer']) {
+    reserve(input.work, { id: role, agent: role, role }, 1);
+    settle(input.work, role, 'completed', 2);
+  }
+  updateLedger(dir, () => input.work);
+  assert.equal(finish(evidence(readLedger(dir))).status, ready);
+  const add = (work, role) => reserve(work, { id: 'other', role, task: 'other', agent: 'extra', targetId }, 3);
+  for (const role of ['harness-qaa', 'harness-qa', 'harness-reviewer', 'local-review', 'cloud-review', null]) {
+    updateLedger(dir, work => {
+      work.attempts[0].role = role;
+      return work;
+    });
+    const saved = readLedger(dir);
+    const result = finish(evidence(saved));
+    assert.equal(result.status, blocked, role);
+    assert.equal(result.findingSummary.outcome, 'blocked');
+    assert.throws(() => add(saved, 'worker'), /review mode/);
+    assert.throws(() => add(input.work, role), /review mode/);
+  }
+});
+
+test('同じ仕事の保存では未記録と明示した4経路を相互変換しない', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'archived-work-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const recorded of [false, true]) {
+    const location = join(dir, recorded ? 'explicit' : 'old');
+    const initial = { ...newWork('release', { reviewMode: 'four-source' }, 0) };
+    if (!recorded) delete initial.reviewMode;
+    updateLedger(location, () => initial);
+    for (const invalid of [false, { ...initial, toJSON: () => 1 }]) {
+      assert.throws(() => updateLedger(location, () => invalid));
+      assert.deepEqual(readLedger(location), initial);
+    }
+    assert.throws(() => updateLedger(location, work => {
+      if (recorded) delete work.reviewMode;
+      else work.reviewMode = 'four-source';
+      return work;
+    }), /review mode/);
+    assert.deepEqual(readLedger(location), initial);
+    updateLedger(location, work => {
+      reserve(work, { id: 'dev', role: 'parent', agent: 'lead' }, 1);
+      return work;
+    });
+    assert.equal(Object.hasOwn(readLedger(location), 'reviewMode'), recorded);
+  }
+});
+
+function fourSourceEvidence() {
+  // 旧形式や不整合も含め、保管された入力を再現する。
+  const work = { ...newWork('release', { reviewMode: 'four-source' }, 0) };
+  const input = evidence(work);
+  input.roles = ['harness-qa', 'harness-reviewer'].map(role => {
+    reserve(work, { id: role, agent: role, role, targetId }, 1);
+    settle(work, role, 'completed', 2);
+    return { workId: work.workId, agent: role, role, attemptId: role, targetId,
+      rawRef: role, verified: true, readOk: true, incomplete: false, findings: [], count: 0 };
+  });
+  return input;
+}
+
+test('4経路では試行・応答の有無と帰属を両側から照合する', () => {
+  for (const [description, change, expected] of [
+    ['全体検査', () => {}, 'complete'],
+    ['試行も応答もない', e => { e.work.attempts.shift(); e.roles.shift(); }, 'not-run'],
+    ['試行だけ', e => e.roles.shift(), 'unavailable'],
+    ['応答だけ', e => e.work.attempts.shift(), 'unavailable'],
+    ['担当違い', e => { e.roles[0].agent = 'other'; }, 'unavailable'],
+    ['別の応答も届いた', e => e.roles.push({ ...e.roles[0], attemptId: 'unknown' }), 'unavailable'],
+    ['別の応答を先に受信', e => e.roles.unshift({ ...e.roles[0], workId: 'other' }), 'unavailable'],
+    ['同じ応答を二重提出', e => e.roles.push(e.roles[0]), 'incomplete']
+  ]) {
+    const input = fourSourceEvidence();
+    change(input);
+    const { status, findingSummary: summary } = finish(input);
+    assert.equal(status, expected === 'complete' ? ready : blocked, description);
+    assert.equal(summary.sourceStatus['harness-qa'], expected, description);
+    assert.equal(summary.bySource['harness-qa'], expected === 'complete' ? 0 : null, description);
+    assert.equal(summary.sourceStatus['harness-reviewer'], 'complete', description);
+  }
+});
+
+test('全体検査と追加検査の取得失敗・転記不足は予約順にも応答順にもよらない', () => {
+  const input = fourSourceEvidence();
+  const role = 'harness-qa';
+  reserve(input.work, { id: 'extra', agent: 'extra', task: 'csv', role, targetId }, 3);
+  settle(input.work, 'extra', 'completed', 4);
+  const extra = { ...input.roles[0], agent: 'extra', attemptId: 'extra', rawRef: 'extra' };
+  input.roles.push(extra);
+  assert.equal(finish(input).status, ready);
+  extra.count = 1;
+  assert.equal(finish(input).findingSummary.sourceStatus[role], 'incomplete');
+  input.roles[0].readOk = false;
+  for (const attempts of [input.work.attempts, input.work.attempts.toReversed()]) {
+    for (const roles of [input.roles, input.roles.toReversed()]) {
+      const result = finish({ ...input, work: { ...input.work, attempts }, roles });
+      assert.equal(result.status, blocked);
+      assert.equal(result.findingSummary.sourceStatus[role], 'unavailable');
+      assert.equal(result.findingSummary.bySource[role], null);
+    }
+  }
+});
+
+test('取得失敗は試行か応答のどちらかで判明する経路に残し、実施済みで上書きしない', () => {
+  const input = fourSourceEvidence();
+  const [qa, reviewer] = input.roles;
+  for (const [attemptId, role, failed] of [
+    [qa.attemptId, undefined, [qa.role]], [undefined, reviewer.role, [reviewer.role]],
+    [qa.attemptId, qa.role, [qa.role]], [reviewer.attemptId, qa.role, [qa.role, reviewer.role]],
+    [undefined, undefined, []]
+  ]) {
+    const missing = { attemptId, role, readOk: false };
+    for (const roles of [[missing, qa, reviewer], [reviewer, qa, missing]]) {
+      const { status, findingSummary: summary } = finish({ ...input, roles });
+      assert.equal(status, blocked);
+      for (const reply of input.roles) {
+        const unavailable = failed.includes(reply.role);
+        assert.equal(summary.sourceStatus[reply.role], unavailable ? 'unavailable' : 'complete');
+        assert.equal(summary.bySource[reply.role], unavailable ? null : 0);
+      }
+    }
+  }
+});
+
+test('試行IDが重複した台帳は保留し、帰属できる両方の所見を元の参照で持ち越す', () => {
+  const input = fourSourceEvidence();
+  for (const attempt of input.work.attempts) attempt.id = 'collision';
+  for (const reply of input.roles) {
+    reply.attemptId = 'collision';
+    reply.count = 1;
+    reply.findings = [{ severity: 'major', cause: reply.role, location: reply.role, condition: 'import' }];
+  }
+  for (const recorded of [true, false]) {
+    if (!recorded) delete input.work.reviewMode;
+    for (const attempts of [input.work.attempts, input.work.attempts.toReversed()]) {
+      for (const roles of [input.roles, input.roles.toReversed()]) {
+        const result = finish({ ...input, work: { ...input.work, attempts }, roles });
+        assert.equal(result.status, blocked);
+        assert.ok(result.problems.includes('担当記録が不正'));
+        const refs = result.findingSummary.carryForward;
+        assert.deepEqual(refs.map(f => [f.source, f.attemptId, f.rawRef, f.number]).sort(), [
+          ['harness-qa', 'collision', 'harness-qa', 1],
+          ['harness-reviewer', 'collision', 'harness-reviewer', 1]
+        ]);
+      }
+    }
+  }
+});
+
+test('2経路への誤混入では原所見を持ち越すが、対象外の検査実績にはしない', () => {
+  for (const [id, target] of [['qa', targetId], ['qa.1', targetId], ['qa', 'broken'], ['', null]]) {
+    const input = fourSourceEvidence();
+    input.work.reviewMode = 'two-source';
+    Object.assign(input.work.attempts[0], { id, targetId: target });
+    Object.assign(input.roles[0], { attemptId: id, targetId: target });
+    for (const reply of input.roles) {
+      reply.count = 1;
+      reply.findings = [{ severity: 'major', cause: 'import', location: reply.role, condition: 'replay' }];
+    }
+    const expected = input.roles.map(r => ({ source: r.role, workId: 'release', targetId: r.targetId,
+      attemptId: r.attemptId, rawRef: r.rawRef, number: 1, ...r.findings[0] }));
+    let current = input;
+    for (let i = 0; i < 3; i++) {
+      const { status, findingSummary } = finish(current);
+      assert.equal(status, blocked);
+      const { bySource, sourceStatus, unresolved, carryForward } = findingSummary;
+      assert.deepEqual(bySource, { 'local-review': 0, 'cloud-review': 0 });
+      for (const r of input.roles) assert.equal(sourceStatus[r.role], 'not-applicable');
+      assert.deepEqual(unresolved, expected);
+      assert.deepEqual(carryForward, expected);
+      current = evidence();
+      current.reviews.previous = JSON.parse(JSON.stringify(carryForward));
+      if (i === 1) current.findingDispositions = expected.map(finding => {
+        const d = { ...rationale, finding, status: 'non-blocking', action: 'refute',
+          established: false, requiresFix: false, verifiedTargetId: targetId };
+        return { ...d, confirmation: parentRecord(d) };
+      });
+    }
+    input.roles[0].workId = 'unrelated';
+    assert.deepEqual(finish(input).findingSummary.carryForward.map(f => f.source), ['harness-reviewer']);
+  }
+  assert.equal(finish(evidence()).status, ready);
+});
+
+test('台帳の方式の書き換えを検出したときも、復旧まで元の方式で原文と実績範囲を保つ', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'original-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mixed = fourSourceEvidence();
+  mixed.work.reviewMode = 'two-source';
+  const qa = mixed.roles[0];
+  qa.count = 1;
+  qa.findings = [{ severity: 'major', cause: 'import', location: 'column', condition: 'replay' }];
+  const prior = finish(mixed).findingSummary.carryForward;
+  assert.deepEqual(prior, [{ source: qa.role, workId: 'release', targetId, attemptId: qa.attemptId,
+    rawRef: qa.rawRef, number: 1, ...qa.findings[0] }]);
+  const created = evidence().work;
+  const saved = updateLedger(dir, () => structuredClone(created));
+  const unknown = evidence({ ...created, reviewMode: 'unsupported' });
+  unknown.reviews.previous = prior;
+  const mismatch = finish(unknown);
+  assert.equal(mismatch.status, blocked);
+  assert.equal(mismatch.findingSummary.reviewMode, null);
+  assert.deepEqual(mismatch.findingSummary.carryForward, prior);
+  for (const work of [created, saved, readLedger(dir)]) {
+    const current = evidence(work);
+    current.reviews.previous = prior;
+    for (const value of ['four-source', null, undefined]) {
+      if (value === undefined) delete work.reviewMode;
+      else work.reviewMode = value;
+      const pending = finish(current);
+      assert.ok(pending.problems.includes('仕事のレビュー方式が不正'));
+      assert.equal(pending.status, blocked);
+      assert.equal(finish(evidence(work)).status, blocked);
+      assert.deepEqual(pending.findingSummary.carryForward, prior);
+      assert.equal(pending.findingSummary.reviewMode, 'two-source');
+      assert.deepEqual(pending.findingSummary.bySource, { 'local-review': 0, 'cloud-review': 0 });
+      current.reviews.previous = JSON.parse(JSON.stringify(pending.findingSummary.carryForward));
+      work.reviewMode = 'two-source';
+      assert.deepEqual(finish(current).findingSummary.unresolved, prior);
+    }
+    assert.equal(finish(evidence(work)).status, ready);
+  }
+  for (const marked of [true, false]) {
+    const old = fourSourceEvidence();
+    if (!marked) delete old.work.reviewMode;
+    const copy = join(dir, String(marked));
+    updateLedger(copy, () => old.work);
+    old.work = readLedger(copy);
+    const clean = finish(old);
+    assert.equal(clean.status, ready);
+    old.work.reviewMode = 'two-source';
+    const pending = finish(old);
+    assert.equal(pending.status, blocked);
+    assert.deepEqual(pending.findingSummary, { ...clean.findingSummary, outcome: 'blocked' });
+    if (marked) old.work.reviewMode = 'four-source';
+    else delete old.work.reviewMode;
+    assert.deepEqual(finish(old), clean);
+  }
+});
+
+test('最新試行が正常でも過去の応答を混ぜれば保留し、古い所見を失わない', () => {
+  const input = fourSourceEvidence();
+  const qa = input.roles[0];
+  const old = { ...input.work.attempts[0], id: 'previous', agent: 'past' };
+  input.work.attempts.unshift(old);
+  assert.equal(finish(input).status, ready);
+  input.roles.push({ ...qa, attemptId: old.id, agent: old.agent, rawRef: 'earlier', count: 1,
+    findings: [{ severity: 'major', cause: 'stale', location: 'column', condition: 'import' }] });
+  for (const recorded of [true, false]) {
+    if (!recorded) delete input.work.reviewMode;
+    const result = finish(input);
+    assert.equal(result.status, blocked);
+    assert.deepEqual(result.findingSummary.carryForward.map(f => [f.attemptId, f.rawRef]), [['previous', 'earlier']]);
+  }
+});
+
+test('方式未記録の旧結果は再照合しても再掲のまま。後続の保留が残る', () => {
+  const input = fourSourceEvidence();
+  const { work } = input;
+  delete work.reviewMode;
+  const archived = {
+    total: 0, nonBlocking: 0, deferred: 0, accepted: 0, head,
+    bySource: { 'harness-qa': 0, 'harness-reviewer': 0, 'local-review': 0, 'cloud-review': 0 },
+    items: [], fixed: 0, unresolved: [], carryForward: [], outcome: 'zero'
+  };
+  const saved = { targetId, findingSummary: archived };
+  const later = { targetId, findingSummary: { ...archived, outcome: 'blocked' } };
+  const replay = { targetId, findingSummary: finish(input).findingSummary };
+  assert.deepEqual(replay, saved);
+  assert.equal(reviewObservation('release', work, [saved, later, replay]).last.outcome, 'blocked');
+});
+
+test('未実施、原文の取得失敗、不完全な検査、実施済み0件を区別する', () => {
+  const input = evidence();
+  delete input.reviews.cloud;
+  input.reviews.local.readOk = false;
+  const { findingSummary: pending, status } = finish(input);
+  assert.equal(status, blocked);
+  assert.equal(pending.sourceStatus['cloud-review'], 'not-run');
+  assert.equal(pending.sourceStatus['local-review'], 'unavailable');
+  assert.deepEqual(pending.bySource, { 'local-review': null, 'cloud-review': null });
+  input.reviews.local.readOk = true;
+  input.reviews.local.fullInput = false;
+  assert.equal(finish(input).findingSummary.sourceStatus['local-review'], 'incomplete');
+});
+
+test('2経路でも検査、最新対象、処置、未回収を省略できない', () => {
+  const cases = [
+    e => { delete e.reviews; }, e => { delete e.reviews.local; }, e => { delete e.reviews.cloud; },
+    e => { delete e.reviews.previous; }, e => { delete e.findingDispositions; },
+    e => { e.tests[0].exit = 1; }, e => { e.reviews.local.count = 1; },
+    e => { e.reviews.local.effort = 'low'; }, e => { e.reviews.local.exit = 1; },
+    e => { e.reviews.local.targetId = '3'.repeat(64); }, e => { e.reviews.cloud.thorough = false; },
+    e => { e.reviews.cloud.head = 'a'.repeat(40); }, e => { e.reviews.ci.passed = false; },
+    e => { e.reviews.mapping.targetId = 'c'.repeat(64); }, e => { e.outstanding = ['unverified']; },
+    e => reserve(e.work, { id: 'investigation', role: 'explorer', agent: 'helper' }, 1)
+  ];
+  for (const change of cases) {
+    const input = evidence();
+    change(input);
+    const result = finish(input);
+    assert.equal(result.status, blocked, String(change));
+    assert.equal(result.findingSummary.outcome, 'blocked', String(change));
+  }
+});
+
+function findingPair(input, severity) {
+  for (const report of [input.reviews.local, input.reviews.cloud]) {
+    report.findings.push({ cause: 'optional-column', severity });
+    report.count = 1;
+  }
+  const pending = finish(input);
+  assert.equal(pending.status, blocked);
+  return pending.findingSummary.items.map(item => item.finding);
+}
+
+function parentRecord(decision, originalDecision) {
+  return {
+    kind: 'parent', decision: structuredClone(decision), targetId, head,
+    localRef: 'local-report', cloudRef: 'cloud-report', evidence: 'case-results',
+    experiment: 'one required column succeeds', control: 'no required column fails',
+    ...(originalDecision && { originalDecision: structuredClone(originalDecision) })
+  };
+}
+
+const rationale = {
+  requirement: 'Only the name column is required', condition: 'Import with no note column',
+  impact: 'No loss of required data', remainingImpact: 'No note to display',
+  decidedBy: 'lead', evidence: 'import-contract'
+};
+
+test('重大所見を退けるときは親の実験・正常対照と両原文、重複先まで同じ判断を照合する', () => {
+  const input = evidence();
+  const [local, cloud] = findingPair(input, 'P2');
+  const first = { ...rationale, finding: local, status: 'non-blocking', action: 'refute',
+    established: false, requiresFix: false };
+  const second = { ...first, finding: cloud, action: 'duplicate', duplicateOf: local };
+  input.findingDispositions = [
+    { ...first, confirmation: parentRecord(first) },
+    { ...second, confirmation: parentRecord(second, first) }
+  ];
+  const result = finish(input);
+  assert.equal(result.status, ready);
+  assert.equal(result.findingSummary.outcome, 'justified');
+  assert.equal(result.findingSummary.nonBlocking, 2);
+  assert.deepEqual(result.findingSummary.items[1].duplicateOf, local);
+  for (const change of [
+    c => { delete c.experiment; }, c => { c.control = ' '; }, c => { c.evidence = 'local-report'; },
+    c => { c.targetId = '0'.repeat(64); }, c => { c.head = '0'.repeat(40); },
+    c => { c.localRef = 'other'; }, c => { c.cloudRef = 'other'; },
+    c => { c.decision.condition = 'other'; }, c => { c.originalDecision.impact = 'other'; }
+  ]) {
+    const copy = structuredClone(input);
+    change(copy.findingDispositions[1].confirmation);
+    assert.equal(finish(copy).status, blocked, String(change));
+  }
+  delete input.findingDispositions[0].confirmation;
+  assert.equal(finish(input).status, blocked);
+});
+
+test('重大所見を修正したときは両原文と別対象での修正証拠を必須とする', () => {
+  const input = evidence();
+  const old = { source: 'local-review', workId: input.work.workId, targetId: '5'.repeat(64),
+    rawRef: 'old-local', number: 1, severity: 'P2', cause: 'lost-column' };
+  input.reviews.previous = [old];
+  const decision = { finding: old, action: 'fix', status: 'fixed', established: true,
+    requiresFix: true, requirement: 'Name must be saved', condition: 'Valid input',
+    impact: 'Name was lost', evidence: 'Regression now preserves name', verifiedTargetId: targetId,
+    remainingImpact: 'No known loss on import', decidedBy: 'lead' };
+  const confirmation = { ...parentRecord(decision), experiment: 'Name survives save and reload',
+    control: 'Empty name is still rejected' };
+  input.findingDispositions = [{ ...decision, confirmation }];
+  assert.equal(finish(input).status, ready);
+  input.findingDispositions = [decision];
+  assert.equal(finish(input).status, blocked);
+  input.findingDispositions = [{ ...decision, confirmation }];
+  for (const change of [
+    e => { delete e.reviews.cloud; }, e => { delete e.reviews.local.rawRef; },
+    e => { e.reviews.cloud.rawRef = 'unseen-cloud'; }, e => { e.reviews.local.rawRef = 'unseen-local'; },
+    e => { delete e.findingDispositions[0].evidence; },
+    e => { e.findingDispositions[0].verifiedTargetId = old.targetId; },
+    e => { e.reviews.previous[0].targetId = targetId; }
+  ]) {
+    const copy = structuredClone(input);
+    change(copy);
+    const result = finish(copy);
+    assert.equal(result.status, blocked, String(change));
+    assert.equal(result.findingSummary.carryForward.length, 1, String(change));
+  }
+});
+
+test('軽微な受容にも根拠が必要。見送りと分けて保存し、別版で修正を確認する', () => {
+  const input = evidence();
+  const [local, cloud] = findingPair(input, 'P3');
+  const accept = { ...rationale, finding: local, status: 'non-blocking', action: 'accept',
+    established: true, requiresFix: false };
+  const defer = { ...accept, finding: cloud, action: 'defer' };
+  input.findingDispositions = [accept, defer];
+  assert.equal(finish(input).status, blocked);
+  accept.confirmation = parentRecord(accept);
+  const result = finish(input);
+  assert.equal(result.status, ready);
+  assert.equal(result.findingSummary.accepted, 1);
+  assert.equal(result.findingSummary.deferred, 1);
+  assert.deepEqual(result.findingSummary.carryForward, [local]);
+  defer.requiresFix = true;
+  assert.equal(finish(input).status, blocked);
+
+  const next = evidence(input.work);
+  const nextId = '3'.repeat(64);
+  next.targetId = next.tests[0].targetId = next.reviews.mapping.targetId =
+    next.reviews.local.targetId = next.reviews.cloud.targetId = nextId;
+  next.reviews.local.rawRef = 'new-local';
+  next.reviews.previous = result.findingSummary.carryForward;
+  assert.equal(finish(next).status, blocked);
+  const repair = { ...rationale, finding: local, verifiedTargetId: nextId,
+    action: 'fix', status: 'fixed', established: true };
+  for (const requiresFix of [false, true]) {
+    next.findingDispositions = [{ ...repair, requiresFix }];
+    const { status, findingSummary } = finish(next);
+    assert.equal(status, ready);
+    assert.equal(findingSummary.fixed, 1);
+    assert.equal(findingSummary.items[0].requiresFix, requiresFix);
+    assert.deepEqual(findingSummary.carryForward, []);
+  }
+  for (const invalid of [repair, { ...repair, requiresFix: 0 },
+    { ...repair, established: undefined, requiresFix: true },
+    { ...repair, established: false, requiresFix: false },
+    { ...repair, verifiedTargetId: targetId, requiresFix: false }]) {
+    assert.equal(finish({ ...next, findingDispositions: [invalid] }).status, blocked);
+  }
+});

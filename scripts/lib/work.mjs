@@ -5,21 +5,52 @@ import { randomUUID } from 'node:crypto';
 import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
 
 const checks = ['harness-qa', 'harness-reviewer'];
+const externalChecks = ['local-review', 'cloud-review'];
 const writers = ['parent', 'worker'];
+const contributors = [...writers, 'explorer'];
+const contributorsOnly = attempts => attempts.every(a => contributors.includes(a.role));
 export const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const collides = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 
-export function newWork(workId, limits = {}, now = Date.now()) {
+// 旧台帳の保存形式や試行の追記を変えず、保存を介さない利用でも同じ仕事の方式を照合する。
+const initialModes = new WeakMap();
+const unmarked = Symbol('unmarked');
+const storedMode = work => Object.hasOwn(work, 'reviewMode') ? work.reviewMode : unmarked;
+const ledgerRecord = work => work !== null && typeof work === 'object' && !Array.isArray(work);
+function bindMode(work) {
+  initialModes.set(work, storedMode(work));
+  return work;
+}
+
+// 元の方式で原文を解釈し、現在の値との一致は予約・完了の条件として別に判定する。
+function reviewContext(work) {
+  const current = storedMode(work);
+  const original = initialModes.has(work) ? initialModes.get(work) : current;
+  const recorded = original !== unmarked;
+  const mode = recorded ? original : 'four-source';
+  const known = mode === 'two-source' || mode === 'four-source';
+  return { mode: known ? mode : null, recorded, valid: known && current === original };
+}
+
+export function reviewModeOf(work) {
+  const { mode, valid } = reviewContext(work);
+  return valid ? mode : null;
+}
+
+export function newWork(workId, options = {}, now = Date.now()) {
   if (!validId(workId)) throw new Error('invalid work ID');
-  const budget = { parallel: 2, ...limits };
+  const reviewMode = reviewModeOf(options ?? {});
+  if (!reviewMode) throw new Error('invalid review mode');
+  const budget = { parallel: 2, ...options };
+  delete budget.reviewMode;
   for (const [k,v] of Object.entries(budget))
     if (!['parallel','fixes','reviews','infraRetries','minutes'].includes(k) ||
         !Number.isSafeInteger(v) || v < (['parallel','reviews','minutes'].includes(k) ? 1 : 0))
       throw new Error('invalid budget');
   const deadline = budget.minutes === undefined ? null : now + budget.minutes * 60000;
   if (!Number.isSafeInteger(now) || (deadline !== null && !Number.isSafeInteger(deadline))) throw new Error('invalid deadline');
-  return { workId, budget, start: now, deadline, attempts: [] };
+  return bindMode({ workId, reviewMode, budget, start: now, deadline, attempts: [] });
 }
 
 // agent は親が実際の担当に割り当てる一貫した識別子。OS の隔離や本人性の証明は行わない。
@@ -101,10 +132,13 @@ export function reserve(work, {
   artifactWorktree
 }, now = Date.now()) {
   const { attempts, budget, deadline } = work;
+  const mode = reviewModeOf(work);
+  if (!mode || (mode === 'two-source' && (!contributors.includes(role) || !contributorsOnly(attempts))))
+    throw new Error('invalid role for review mode');
   if (!Number.isSafeInteger(now) || now < work.start || (deadline !== null && now >= deadline)) throw new Error('deadline reached');
   if (!validId(id) || attempts.some(a => a.id === id)) throw new Error('attempt already used or invalid');
   if (!validId(agent) || !validId(task) || !validId(checkout) ||
-      ![...writers,'explorer',...checks].includes(role) || !['initial','fix','infra-retry'].includes(kind))
+      ![...contributors,...checks].includes(role) || !['initial','fix','infra-retry'].includes(kind))
     throw new Error('unknown role or attempt');
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && !digest(targetId)) throw new Error('review target required');
@@ -189,8 +223,8 @@ export function readLedger(directory) {
   if (stat && !stat.isFile()) throw new Error('expected ledger file');
   if (!stat) return null;
   const work = JSON.parse(readFileSync(file,'utf8'));
-  if (work === null) throw new Error('invalid ledger');
-  return work;
+  if (!ledgerRecord(work)) throw new Error('invalid ledger');
+  return bindMode(work);
 }
 
 // 親が管理する専用ディレクトリ。古いロックは先行処理の終了を確認してから手動で回収する。
@@ -200,8 +234,18 @@ export function updateLedger(directory, change) {
   const fd = openSync(lock,'wx');
   const next = file + '.' + randomUUID();
   try {
-    const updated = change(readLedger(directory));
-    writeFileSync(next, JSON.stringify(updated,null,2),{flag:'wx',flush:true,mode:0o600});
+    const previous = readLedger(directory);
+    // 同じ4経路でも、旧台帳への方式の後付けは再照合結果の形を変えてしまう。
+    const original = previous && storedMode(previous);
+    const updated = change(previous);
+    const serialized = JSON.stringify(updated, null, 2);
+    const saved = JSON.parse(serialized);
+    if (!ledgerRecord(updated) || !ledgerRecord(saved)) throw new Error('invalid ledger');
+    if (!reviewModeOf(updated) || (previous && original !== storedMode(updated)) ||
+        storedMode(updated) !== storedMode(saved))
+      throw new Error('invalid change of review mode');
+    bindMode(updated);
+    writeFileSync(next, serialized,{flag:'wx',flush:true,mode:0o600});
     renameSync(next,file);
     return updated;
   } finally { rmSync(next,{force:true}); closeSync(fd); rmSync(lock); }
@@ -214,7 +258,8 @@ function findingKey(ref, workId, targetId) {
       Number.isSafeInteger(ref.number) && ref.number > 0) return ref.attemptId + ':' + ref.number;
 }
 
-const sources = [...checks, 'local-review', 'cloud-review'];
+const sources = [...checks, ...externalChecks];
+const inspectionStates = ['complete', 'not-run', 'incomplete', 'unavailable'];
 const commitId = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const externalSeverity = value => ['major','minor','P0','P1','P2','P3'].includes(value);
 const rawReference = value => hasText(value) && value === value.trim();
@@ -239,27 +284,36 @@ function sameFixTarget(a, b, targetId, head) {
     (!a.head || !b.head || a.head === b.head);
 }
 
-function validPrevious(ref, work) {
-  if (!sources.includes(ref?.source) || ref.workId !== work.workId || !digest(ref.targetId) ||
+function canRetainPrevious(ref, work, reviewMode) {
+  if (!sources.includes(ref?.source) || ref.workId !== work.workId ||
       !rawReference(ref.rawRef) ||
       !Number.isSafeInteger(ref.number) || ref.number < 1) return false;
   if (checks.includes(ref.source)) {
-    return ref.head === undefined && ['major', 'minor'].includes(ref.severity) &&
+    if (ref.head !== undefined || !['major', 'minor'].includes(ref.severity)) return false;
+    // 2経路への混入や方式不明では処置不可。試行や対象の形式不備も含め原文位置を保全する。
+    if (reviewMode !== 'four-source') return true;
+    return digest(ref.targetId) &&
       work.attempts.some(a => a.id === ref.attemptId && a.role === ref.source && a.targetId === ref.targetId);
   }
-  return ref.attemptId === undefined && externalSeverity(ref.severity) &&
+  return digest(ref.targetId) && ref.attemptId === undefined && externalSeverity(ref.severity) &&
     (ref.source === 'cloud-review' ? commitId(ref.head) : ref.head === undefined);
 }
 
 // 検査の成否と読み取れた原所見は別に扱う。複数 task の一つでも不足なら件数は未確定。
-function reviewInventory(work, targetId, reviews, findings, problems) {
+function reviewInventory(work, { mode: reviewMode, recorded }, targetId, reviews, findings, problems) {
   const { head, mapping, local, cloud, ci, previous } = reviews ?? {};
-  const bySource = Object.fromEntries(sources.map(name => [name, 0]));
+  const required = reviewMode === 'two-source' ? externalChecks : sources;
+  const bySource = Object.fromEntries(required.map(name => [name, 0]));
+  const sourceStatus = Object.fromEntries(sources.map(name =>
+    [name, required.includes(name) ? 'complete' : 'not-applicable']));
   const originals = new Map();
   const carried = new Set();
   const prior = new Map();
-  function missing(name) {
+  function missing(name, state = 'incomplete') {
+    if (!required.includes(name)) return;
     bySource[name] = null;
+    // 追加 task や持ち越しとの照合でも、取得が必要な原文の欠落を隠さない。
+    if (inspectionStates.indexOf(state) > inspectionStates.indexOf(sourceStatus[name])) sourceStatus[name] = state;
   }
   function collect(name, reply) {
     const rawRef = reply?.rawRef;
@@ -295,7 +349,7 @@ function reviewInventory(work, targetId, reviews, findings, problems) {
     if (!complete) {
       problems.push(name + ' の所見件数不一致または必須項目不足');
       missing(name);
-    } else if (bySource[name] !== null) bySource[name] += reply.count;
+    } else if (required.includes(name) && bySource[name] !== null) bySource[name] += reply.count;
     return complete;
   }
   function external(name, report, current, complete) {
@@ -305,7 +359,7 @@ function reviewInventory(work, targetId, reviews, findings, problems) {
     if (attributable) collect(name, report);
     if (!attributable || !current || report.targetId !== targetId) {
       problems.push(name + ' の最新対象の証拠なし');
-      missing(name);
+      missing(name, report === undefined ? 'not-run' : !attributable ? 'unavailable' : 'incomplete');
       return;
     }
     if (report.complete !== true || !complete) {
@@ -320,10 +374,12 @@ function reviewInventory(work, targetId, reviews, findings, problems) {
     }
     const seen = new Set();
     for (const ref of previous) {
-      if (!validPrevious(ref, work)) {
+      if (!canRetainPrevious(ref, work, reviewMode)) {
         problems.push('過去の所見参照が不正');
         continue;
       }
+      // 混入した担当の試行を入力から除いた後も、原文と帰属の確認が済むまで保留する。
+      if (!required.includes(ref.source)) problems.push('持ち越しに対象外の担当所見あり');
       if (!hasText(ref.cause) || (checks.includes(ref.source) && !validRoleFinding(ref))) {
         problems.push('持ち越した所見の転記不足');
       }
@@ -356,7 +412,10 @@ function reviewInventory(work, targetId, reviews, findings, problems) {
     local.fullInput === true && local.exit === 0);
   external('cloud-review', cloud, commitId(head) && cloud?.head === head,
     cloud?.thorough === true && hasText(cloud.settingRef));
-  return { head, bySource, collect, missing, carryForward, carried,
+  // 再集計で同一の旧保存物を新しい結果と誤認しないよう、旧台帳の返却形式を保つ。
+  const metadata = recorded ? { reviewMode, sourceStatus } : {};
+  return { head, reviewMode, bySource, metadata, collect, missing, carryForward, carried,
+    localRef: local?.rawRef, cloudRef: cloud?.rawRef,
     isOriginal: ref => originals.has(ref) || prior.has(ref) };
 }
 
@@ -383,7 +442,22 @@ function carryRelated(items) {
   return items.filter(item => keep.has(originalPosition(item.finding))).map(item => item.finding);
 }
 
+// 重大所見・受容を進める根拠。別経路の沈黙や所見ゼロを確認の代わりにしない。
+function validConfirmation(d, targetId, inventory, independentAgents) {
+  const { confirmation: c, ...decision } = d;
+  if (!isDeepStrictEqual(c?.decision, decision) || !hasText(c.evidence) ||
+      inventory?.isOriginal(c.evidence.trim())) return false;
+  if (inventory?.reviewMode === 'two-source') {
+    return c.kind === 'parent' && c.targetId === targetId && c.head === inventory.head &&
+      c.localRef === inventory.localRef && c.cloudRef === inventory.cloudRef &&
+      [c.experiment, c.control, d.remainingImpact].every(hasText);
+  }
+  return c.confirmed === true && independentAgents.has(c.attemptId) &&
+    independentAgents.get(c.attemptId) === c.agent && c.agent !== d.decidedBy.trim();
+}
+
 function checkDispositions(dispositions, workId, targetId, findings, independentAgents, problems, inventory) {
+  const twoSources = inventory?.reviewMode === 'two-source';
   const summary = { total: findings.size, nonBlocking: 0, deferred: 0, accepted: 0 };
   if (!Array.isArray(dispositions)) {
     problems.push('所見の処置一覧が不正');
@@ -447,13 +521,17 @@ function checkDispositions(dispositions, workId, targetId, findings, independent
       problems.push('所見 ' + label(key) + ' の非ブロッカー判断または根拠が不足');
       continue;
     }
-    const { confirmation: c, ...decision } = d;
-    if ((!fixed && ['major', 'P0', 'P1', 'P2'].includes(severity)) || d.action === 'accept' || c !== undefined) {
-      if (c?.confirmed !== true || !isDeepStrictEqual(c.decision, decision) ||
-          !independentAgents.has(c.attemptId) || independentAgents.get(c.attemptId) !== c.agent ||
-          c.agent === d.decidedBy.trim() || !hasText(c.evidence) ||
-          inventory?.isOriginal(c.evidence.trim())) {
-        problems.push('所見 ' + label(key) + ' の有効な独立確認なし');
+    // 任意の修正も事実どおり記録する。修正必須のまま非ブロッカーにはできない。
+    if (twoSources && (typeof d.established !== 'boolean' || typeof d.requiresFix !== 'boolean' ||
+        (d.requiresFix && !fixed) ||
+        (d.action !== 'duplicate' && d.established !== (d.action !== 'refute')))) {
+      problems.push('所見 ' + label(key) + ' の成立・修正要否と処置が不一致');
+      continue;
+    }
+    const major = ['major', 'P0', 'P1', 'P2'].includes(severity);
+    if ((major && (twoSources || !fixed)) || d.action === 'accept' || d.confirmation !== undefined) {
+      if (!validConfirmation(d, targetId, inventory, independentAgents)) {
+        problems.push('所見 ' + label(key) + (twoSources ? ' の有効な親の検証記録なし' : ' の有効な独立確認なし'));
         continue;
       }
     }
@@ -466,7 +544,7 @@ function checkDispositions(dispositions, workId, targetId, findings, independent
       // 非重複の有効な処置に直接結ぶ。連鎖や循環は採用しない。
       const original = valid.get(keyFor(d.duplicateOf));
       // 旧版の修正を理由に、新版での再発を解決済みにしない。
-      if (!original || original.action === 'duplicate' || (inventory &&
+      if (!original || original.action === 'duplicate' || (twoSources && original.established !== d.established) || (inventory &&
           (original.finding.cause !== d.finding.cause ||
            (original.action === 'fix' && !sameFixTarget(d.finding, original.finding, targetId, inventory.head))))) {
         problems.push('所見 ' + label(key) + ' の重複先に有効な処置なし');
@@ -475,7 +553,7 @@ function checkDispositions(dispositions, workId, targetId, findings, independent
       if (d.confirmation) {
         const { confirmation, ...originalDecision } = original;
         if (!isDeepStrictEqual(d.confirmation.originalDecision, originalDecision)) {
-          problems.push('所見 ' + label(key) + ' の重複先の処置に独立確認なし');
+          problems.push('所見 ' + label(key) + (twoSources ? ' の重複先の処置に親の検証なし' : ' の重複先の処置に独立確認なし'));
           continue;
         }
       }
@@ -490,11 +568,12 @@ function checkDispositions(dispositions, workId, targetId, findings, independent
     const d = records.get(key);
     return { finding, carried:inventory.carried.has(key), resolved:resolved.has(key),
       status:d?.status ?? null, action:d?.action ?? null, decidedBy:d?.decidedBy ?? null,
+      ...(twoSources && { established:d?.established ?? null, requiresFix:d?.requiresFix ?? null }),
       ...(d?.action === 'accept' && { remainingImpact:d.remainingImpact }),
       ...(d?.action === 'duplicate' && { duplicateOf:d.duplicateOf }) };
   });
   const pending = items.filter(item => !item.resolved);
-  return { ...summary, head:inventory.head, bySource:inventory.bySource, items,
+  return { ...summary, head:inventory.head, ...inventory.metadata, bySource:inventory.bySource, items,
     fixed:resolved.size - summary.nonBlocking,
     unresolved:pending.map(item => item.finding),
     carryForward:carryRelated(items),
@@ -508,6 +587,8 @@ function validRoleFinding(f) {
 export function finish(input) {
   const { work, targetId, tests, roles, requiredTests, outstanding = [], findingDispositions } = input;
   const problems = [...outstanding];
+  const context = reviewContext(work);
+  if (!context.valid) problems.push('仕事のレビュー方式が不正');
   if (!digest(targetId)) problems.push('対象未特定');
   if (!Array.isArray(requiredTests) || !requiredTests.length || !Array.isArray(tests) ||
       !requiredTests.every(n => {
@@ -527,42 +608,91 @@ export function finish(input) {
   }
   const ready = currentDependencies(work.attempts, latest, targetId);
   for (const a of latest.values()) if (!ready.has(a.id)) problems.push('未完了の担当または古い依存あり');
-  const causes = new Set();
   const findings = new Map();
-  const inventory = Object.hasOwn(input, 'reviews')
-    ? reviewInventory(work, targetId, input.reviews, findings, problems) : null;
+  const inventory = context.mode !== 'four-source' || Object.hasOwn(input, 'reviews')
+    ? reviewInventory(work, context, targetId, input.reviews, findings, problems) : null;
   const independentAgents = new Map();
+  if (context.mode === 'two-source') {
+    if (!contributorsOnly(work.attempts) ||
+        (roles !== undefined && (!Array.isArray(roles) || roles.length))) {
+      problems.push('2経路の仕事に対象外の検査担当あり');
+      for (const { reply, matches } of roleReports(work, roles)) {
+        if (matches.length) inventory.collect(reply.role, reply);
+      }
+    }
+  } else {
+    checkRoleEvidence(input, { latest, ready, used, inventory, independentAgents, findings, problems,
+      recorded: context.recorded });
+  }
+  inventory?.carryForward();
+  const findingSummary = !inventory && findingDispositions === undefined ? undefined :
+    checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems, inventory);
+  const unique = [...new Set(problems)];
+  return { status: unique.length ? '未完了・判断待ち' : '技術完了・受け入れ待ち', problems: unique,
+    resume: unique.length ? '原因・残件を確定し、修正や復旧を確認して必須証拠を取り直す' : null,
+    ...(findingSummary && { findingSummary }) };
+}
+
+// 試行の一覧だけでは、届いたが台帳と照合できなかった応答が残らない。
+// 先に全応答を分類し、最新試行の確認と旧応答の保全に同じ帰属判定を使う。
+function* roleReports(work, roles) {
+  // 重複 ID の台帳は終了不可だが、役・担当・対象で帰属できる所見は残す。
+  const attempts = Map.groupBy(work.attempts, a => a.id);
+  for (const reply of Array.isArray(roles) ? roles : []) {
+    const candidates = attempts.get(reply?.attemptId) ?? [];
+    const matches = candidates.filter(a => checks.includes(a.role) &&
+      reply?.verified === true && reply.readOk === true && reply.workId === work.workId &&
+      reply.role === a.role && reply.targetId === a.targetId && reply.agent === a.agent);
+    yield { reply, candidates, matches };
+  }
+}
+
+function groupRoleReplies(work, roles, checkAttempts, inventory, problems, recorded) {
+  const groups = new Map(checkAttempts.map(a => [a, { received: 0, matches: [] }]));
+  for (const { reply, candidates, matches } of roleReports(work, roles)) {
+    for (const a of candidates) if (groups.has(a)) groups.get(a).received++;
+    if (!matches.length) {
+      // 方式未記録の旧台帳は保存当時の集計結果を変えない。
+      if (recorded) {
+        for (const role of checks) {
+          if (role === reply?.role || candidates.some(a => a.role === role)) inventory?.missing(role, 'unavailable');
+        }
+      }
+      continue;
+    }
+    for (const a of matches) groups.get(a)?.matches.push(reply);
+    // 旧形式では過去試行の別枠集計だけが先頭候補を参照していた。
+    const earlier = recorded ? matches.find(a => !groups.has(a)) : candidates[0];
+    if (inventory && matches.includes(earlier) && !groups.has(earlier)) {
+      inventory.collect(earlier.role, reply);
+      inventory.missing(earlier.role);
+      problems.push('旧担当の応答を最新の検査として使用不可');
+    }
+  }
+  return groups;
+}
+
+function checkRoleEvidence({ work, targetId, roles, findingDispositions },
+  { latest, ready, used, inventory, independentAgents, findings, problems, recorded }) {
+  const causes = new Set();
+  const checkAttempts = [...latest.values()].filter(a => checks.includes(a.role));
   for (const name of checks) {
     // 追加の分担検査で必須の全体検査を置き換えない。
     if (!latest.has(name + '/' + name)) {
       problems.push(name + ' の有効な独立証拠なし');
-      inventory?.missing(name);
+      inventory?.missing(name, checkAttempts.some(a => a.role === name) ? 'incomplete' : 'not-run');
     }
   }
-  const checkAttempts = [...latest.values()].filter(a => checks.includes(a.role));
   if (inventory && (!Array.isArray(roles) || roles.length !== checkAttempts.length))
     problems.push('最新の担当試行と応答の件数不一致');
-  const matches = (reply, attempt) => reply?.verified === true && reply.readOk === true &&
-    reply.workId === work.workId && reply.role === attempt.role && reply.targetId === attempt.targetId &&
-    reply.agent === attempt.agent;
-  if (inventory && Array.isArray(roles)) {
-    for (const reply of roles) {
-      const attempt = work.attempts.find(a => a.id === reply?.attemptId);
-      if (attempt && checks.includes(attempt.role) && !checkAttempts.includes(attempt) && matches(reply, attempt)) {
-        inventory.collect(attempt.role, reply);
-        inventory.missing(attempt.role);
-        problems.push('旧担当の応答を最新の検査として使用不可');
-      }
-    }
-  }
-  for (const last of checkAttempts) {
+  const replies = groupRoleReplies(work, roles, checkAttempts, inventory, problems, recorded);
+  for (const [last, { received, matches }] of replies) {
     const name = last.role;
-    const replies = Array.isArray(roles) ? roles.filter(r => r?.attemptId === last.id) : [];
-    const r = replies[0];
+    const r = matches[0];
     // 所見の帰属と、独立検査として採用できるかは別々に照合する。
-    if (last.targetId !== targetId || replies.length !== 1 || !matches(r, last)) {
-      if (inventory) for (const reply of replies.filter(reply => matches(reply, last))) inventory.collect(name, reply);
-      inventory?.missing(name);
+    if (last.targetId !== targetId || received !== 1 || !r) {
+      for (const reply of matches) inventory?.collect(name, reply);
+      inventory?.missing(name, matches.length ? 'incomplete' : 'unavailable');
       problems.push(name + ' の有効な独立証拠なし'); continue;
     }
     let complete = r.incomplete === false && Array.isArray(r.findings);
@@ -587,13 +717,6 @@ export function finish(input) {
     } else if (ready.has(last.id)) independentAgents.set(last.id, r.agent);
   }
   if (causes.size) problems.push('重大所見 ' + causes.size + ' 件');
-  inventory?.carryForward();
-  const findingSummary = !inventory && findingDispositions === undefined ? undefined :
-    checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems, inventory);
-  const unique = [...new Set(problems)];
-  return { status: unique.length ? '未完了・判断待ち' : '技術完了・受け入れ待ち', problems: unique,
-    resume: unique.length ? '原因・残件を確定し、修正や復旧を確認して必須証拠を取り直す' : null,
-    ...(findingSummary && { findingSummary }) };
 }
 
 export function retrospective(observations) {

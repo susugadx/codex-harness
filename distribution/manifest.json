@@ -609,7 +609,7 @@
     {
       "kind": "skill",
       "id": "test-boundary-refactor",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -618,7 +618,7 @@
     {
       "kind": "skill",
       "id": "test-coverage-improvement",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],

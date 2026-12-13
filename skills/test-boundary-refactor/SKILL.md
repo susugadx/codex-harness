@@ -1,209 +1,76 @@
 ---
 name: test-boundary-refactor
-description: テストの配置や fixture・fake・assertion の責務を整理するときに使う。異なる契約が同じテストに混ざる、準備処理が条件を隠す、期待値が本体の実装を写して回帰を見逃す、といった問題を扱う。
+description: テストの準備・入力・操作・期待結果を整理する。重複や本体の模倣があるとき、実装中やレビュー修正時に回帰の検出力を確かめるとき、包括的な構造確認（Final-B）を指定されたときに使う。
 ---
 
-# Test Boundary Refactor
+# テストの構造と検出力を確かめる
 
-この skill は、テストコードの肥大化や helper の責務混在を避けるための workflow を追加する。
-production code の契約変更や cross-file contract に影響する場合は、必要に応じて `shared-contract-change` も併用する。この skill は test structure / test helper boundary を主対象にする。
-ユーザーや計画が実装後の包括的な構造確認（Final-B）を指定している場合は、その範囲のテストと関連 helper を確認する。調査・レビューの依頼は所見を報告して完了する。整理を含む依頼では、確認した問題を解消する変更を行い、関係するテストを再実行する。
+小さい修正も、利用者が期待する動作と、テストが実際に検出できる誤りを照合する。実装前・途中・初回検証前と各修正の前後で、関係する前提を確認する。前提と期待値が明らかなケースの追加や表記訂正など、構造が妥当で包括確認の指定もなければ整理せず通常の作業に戻る。調査やレビューだけの依頼では編集しない。共有契約を変更するなら `shared-contract-change` を使い、挙動変更とテスト整理を分ける。
 
-## 目的
+## 1. テストが守る契約を決める
 
-- 巨大な test file に無関係な検証を追加し続けない。
-- setup、fixture construction、assertion policy、behavior tests の責務を分ける。
-- production code の実装詳細や source of truth をテスト側に複製しない。
-- 本命のテスト追加前に、必要な範囲で test owner を整理する。
-- Final-B では、新規/更新テストが「本当に contract を固定しているか」「helper や table に実装都合を隠していないか」を徹底的に見る。
-- regression / counterexample / characterization / status snapshot / fixture / fake を、責務 owner ごとに読みやすく保つ。
-- 同じ契約のケースを追加でき、前提と期待結果が明確なら、既存のテストにそのまま追加できる。
+依頼、仕様、公開している利用例から、入力、操作、期待する出力や保存状態、維持すべき動作を決める。現行の出力を記録するだけのテストは、仕様の根拠と区別する。期待が不明なときにスナップショットや正解データを機械的に更新しない。
 
-## 適用するケース
+テストを編集する前に、基準からの差分、ステージ内外と未追跡を確認する。通常の整理か、4節の包括確認かを区別し、包括確認なら最初にその範囲を列挙する。変更に対応する既存テストと、共通準備・代替実装・入力例・検証用関数の利用側を検索する。次の観点から、どのファイルで何を検証するか、対象を絞った確認と広い検査の範囲を決める。責務が不明なら、ケースを増やす前に配置と補助関数を整理する。
 
-- 既存 test file が大きく、今回のテストを足すと責務がさらに混ざる。
-- 1 つの test file に複数の contract / behavior / command / provider / state path の検証が混在している。
-- test helper が setup、fixture 生成、assertion、policy 判断をまとめて抱えている。
-- テストが production 実装の分岐や計算を写経していて、同じバグを見逃す可能性がある。
-- regression test を追加したいが、適切な test owner や置き場所が曖昧。
-- ユーザーや計画が既存テストの移動・分割・構造確認を求めている。
-- focused tests は通るが、肝心の counterexample / edge case / contract boundary が helper や table に埋もれている疑いがある。
-- JSDOM setup、browser/API fake、daemon/server fake、transport fake、fixtures、assertion helper、test cases が同じ file に混在している。
-- success / failure / data-loss / security / config / provider-facing caller path など、意味の違う contract が同じ test file / table に混在している。
-- provider-facing behavior を pure helper test だけで固定していて、caller 経由 test がない。
+- どの関数・設定・境界が動作を決めるか。どこを壊すと、どの入力でどんな失敗が出るか。
+- 呼び出し元で起きる問題を、実際にその入口から検出しているか。呼び出し元でだけ起きる回帰はその経路を通るテストで固定する。表示、公開 API、保存、外部に渡す内容では、最後に受け取れる結果も見る。
+- 失敗例と対になる正常例は何か。一方を直したとき他方が壊れても検出できるか。
+- 同じ検査が重複していないか。異なる入口や失敗の種類を検出する検査は、それぞれ何を保証するかを確認して残す。
 
-## 適用しないケース
+## 2. 必要な整理を選ぶ
 
-- 同じ契約のケースを追加するだけで、既存の setup と assertion で期待する挙動を直接検証できる。
-- snapshot / golden / fixture の機械的更新のみ。
-- comment-only、typo、test name の軽微な修正のみ。
-- production contract の影響確認が主目的の場合。この場合は `shared-contract-change` を優先する。
-- 不具合修正が主目的の場合は、症状と原因に応じて調査・修正を進める。回帰テストの設計上の問題が分かったときに、この手順を使う。
+例外や重複が増える、同じ判断に別の指摘が来る、正常と拒否が交互に壊れる、状態の同一性や順序が曖昧になるといった兆候があれば、初回から部分修正を止め、実装と検証方法を見直す。準備に重要な条件が隠れる、期待値が本体の計算を写す、表の行ごとに別の契約が混ざるなど、検証を妨げる問題があれば、最初の兆候でケースの継ぎ足しを止める。
 
-## Workflow
+- 公開した入口・利用者の操作・状態の変化ごとに検証を置く。純粋な判定と呼び出し元での最終結果を分ける。同じファイルに置くのは同じ責務に属するものに絞る。大きいファイルに追加する前に、契約ごとに分けたときの読みやすさと比べる。
+- 環境の準備、入力例の作成、実際の操作、期待結果の検証を見分けられるようにする。補助関数と専用ファイルは役割が分かる名前にし、準備、入力の作成、検証を混ぜない。複数箇所で同じ初期化がずれるときは共通化する。対象の役・順序・失敗条件など重要な値は各ケースに示す。
+- 代替実装は境界の応答を返す範囲に絞る。本体と同じ分岐や集計を再実装して正解を作らない。代替実装に固有の判断が残れば、実際の利用経路との違いと未確認の影響を示す。
+- 同じ条件を守る検査だけを表にまとめる。失敗メッセージから壊れた契約とケースが分かるようにする。意味の異なる期待値を条件分岐で生成する必要が出たらテストを分ける。
 
-### 0. 分類する
+再現条件と経路はテスト名に、何がどう壊れたかは検証結果に表す。回帰のおそれがある維持対象もテストで固定する。検出できる誤りを対応付けてから、重複の削除、移動・分割、テスト全体の書き換えも選ぶ。件数や行数の増減を成否に使わない。今回と無関係な移動や利用箇所のない抽象化は避ける。
 
-- この変更が test boundary refactor かどうかを短く述べる。
-- 該当しない場合は、この skill の workflow を止めて通常の作業に戻る。
-- production contract も変わる場合は、test boundary と production contract を分けて扱う。
-- Final-B comprehensive mode か通常の test boundary refactor かを明示する。
-- Final-B comprehensive mode では、test diff / fixture / fake / helper / table test を広めに対象化する。差分に直接出た test file だけで止めない。
+## 3. 反例と正常対照を同じ条件で試す
 
-### 0.5 Test diff inventory
+バグ修正では旧不具合を検出でき、修正後に同じ入力が通ることを確認する。テストを整理する場合は、整理前と整理後のテストの双方に、同じ実装の組と同じ入力を使う。
 
-Final-B comprehensive mode では最初に test diff inventory を作る。
+- 不具合を再現できる版があれば、確認した旧版と修正版を隔離して比較する。
+- 該当する旧版が存在しない、または実行できない場合は、安全に試せる範囲で正常な実装の隔離コピーに検出したい誤りだけを入れる。例えば原文中の所見番号を一つずらしたコピーと、正しい番号を返す元の実装を比べる。作業中の本体や実データを変えない。外部に送信せず、仮の誤りの検出と実際の旧不具合の再現を区別する。
+- 同じ誤りを代替入力で再現できる場合はその入力も使える。再現できない場合は別の検証根拠と未確認を示し、必要な保証を確認できるまで保留する。
 
-- 新規/変更/削除された test file。
-- 新規/変更された setup helper、fixture builder、fake、mock、assertion helper、golden/snapshot。
-- 追加/変更された table test と、その table が扱う contract。
-- production diff に対応する regression / counterexample / caller 経由 test の有無。
-- test helper の callers と sibling test files。
-- 巨大 test file、複数 owner を含む test file、helper が肥大化した file。
+下表は誤りを検出できる場合の期待結果。整理前から見逃している場合は、元の見逃しと整理後の検出を分けて記録する。
 
-`rg` で helper 名、fixture 名、fake 型、assertion helper、test case 名の callers を確認する。
+| 検証対象 | 不具合のある実装 | 正常な実装 |
+| --- | --- | --- |
+| 再現例 | 対象の誤りで失敗 | 期待結果と一致 |
+| 正常対照 | 維持する動作が成功 | 同じ動作が成功 |
 
-### 0.6 調査結果から整理の要否を決める
+準備や読み込みの失敗は検出の証拠にしない。正常対照まで失敗するなら、前提を絞り直す。テストが守る契約を意図的に変更する場合は、その変更点と維持する動作を切り分けて比較する。
 
-今回の変更でどのテストの前提や期待値が読み取れなくなったか、どの回帰を検出できなくなったかを確認する。問題が見つからず、指定された確認が済んだ場合はそこで完了する。
+状態を扱う場合は、同じ記録の再投入と新しい操作、到着順の逆転、A→B→A の再訪、途中の欠測・再取得から、結果が変わり得る組を選ぶ。例として、失敗後に古い成功記録が届いたときは、履歴の契約に照らして、同じ記録の再取得で失敗を取り消していないか、新しい検査の成功時に回復できるかを調べる。何が同じ記録かは対象・原文・実行順などその契約の識別条件で決める。
 
-- 複数のテストが同じ fake の初期化を別々に実装し、既定値の違いで結果が変わる場合は、その初期化を共有する。
-- テスト整理中に本体の問題を発見したら、期待結果と観測結果、その問題が存在した時点を報告する。テスト整理だけの依頼では本体を編集しない。
+## 4. 包括的な確認を指定された場合
 
-### 1. 編集前に test owner を決める
+本人または計画が Final-B を指定した場合は、指定範囲について次を最初に列挙する。
 
-編集前に必要な範囲で次を確認する。
+- 追加、変更、削除したテストファイル。関連する大きなファイルや複数の責務が混在する箇所とその周辺テスト。
+- 新規・変更した準備・検証用の関数、入力例、代替実装、正解データ、スナップショット、表とその契約。名前・型・ケース名でも検索し、未変更のテストや別パッケージを含めて全利用先を挙げる。
+- 実装差分に対応する回帰・反例・呼び出し元を通るテストの有無。
 
-- 追加または更新する test が固定する contract / behavior
-- 意図的に変えない behavior
-- 既存 test file の owner
-- 関連する setup / fixture / assertion helper
-- production 側の source of truth
-- focused verification と broader verification の範囲
-- counterexample / regression test の owner
-- caller 経由 test と pure unit test の分担
-- table test に入れるべき boundary と、別 test に分けるべき boundary
+この範囲で次の4点を必ず確認する。
 
-owner が曖昧な場合は、本命テスト追加の前に小さな test boundary refactor を行う。
-Final-B comprehensive mode では、owner が曖昧なまま「既存 test file に近いから足す」を禁止する。
+1. **契約との対応**。新規・更新した各テストについて、守る契約と対象外、判断を置く実装、呼び出し経路、反例を対応付ける。どの契約か分からない場合は名前・配置・検証内容を見直す。実装の詳細だけを固定した検証は、利用側や判断元の契約へ寄せる。
+2. **反例の網羅**。影響調査・指摘・自己点検で判明した反例がテストに残り、重要な入力が既定値に隠れていないか確かめる。成功と失敗、保持と縮約、試行と適用、内部原文と外部出力など該当する両側を比較し、不足する対照を補う。
+3. **補助関数の責務**。準備、入力、検証、方針が混在していないか。名前と責務を合わせ、本体の方針を複製した箇所は必ず整理する。
+4. **表の境界**。同じ契約を検証しているか。異なる条件が埋もれたり失敗の意味が読み取れなかったりする表は分ける。
 
-### 2. 配置を決める
+## 5. 検証結果を残す
 
-- test file は、実装都合ではなく contract / behavior / public entrypoint / state path の owner に合わせる。
-- 複数 behavior を 1 file に集める場合は、同じ owner の境界に閉じていることを確認する。
-- 既存の巨大 test file に追加する前に、新しい focused test file へ分けるほうが読みやすいか判断する。
-- helper 専用 file を作る場合は、どの test owner のための helper か分かる名前にする。
-- regression / counterexample は、失敗した contract の owner に置く。reviewer finding の症状箇所ではなく、policy owner / public entrypoint / caller path のどれを固定するか決める。
-- 1 つの table に success/failure/data-loss/security/config/status など意味の違う contract を混ぜない。混ぜる場合は同じ owner の同じ classifier / strategy contract に閉じる。
-- provider-facing projection / prompt / status / report のような caller-visible behavior は、pure helper test だけでなく caller 経由 test を置けるか確認する。
+最終差分を見て、本体の動作を意図せず変えていないか、責務の混在・本体の模倣・古い契約の前提・隠れた重要条件・移動漏れ・重複が残らないか、元の検出力を維持したかを確認する。
 
-### 2.5 分割する条件
+対象のテスト、共有部分の変更や分割の影響がある各パッケージの広い検査、呼び出し元を通るテストを移動・追加した場合はそのパッケージの検査、案件の正規検査へ進む。Final-B では `git diff --check` を行い、ステージ済みの差分も確認する。移動したテストが正規検査で実行されることも確かめる。
 
-テストが固定する挙動と、失敗時に原因を特定できるかで配置を決める。
+既存の仕事記録に、確認範囲と契約、整理の要否と結果、検出した失敗と正常対照、実行した検査と未確認の理由、残る問題の箇所と影響を簡潔に残す。Final-B では最初の列挙の要約と4点の結果も示す。
 
-- 一つの table に別々の契約のケースを足すために共通の期待値計算が複雑になったら、契約ごとにテストを分ける。
-- fixture が前提を隠している場合は、まずそのケースで重要な入力を明示する。複数のケースに影響する準備処理は、それを使うテストに合わせて整理する。
-- 呼び出し元でだけ起きる回帰は、実際の呼び出し経路を通るテストで固定する。
+本体の不具合は期待・実測・いつから存在したかを報告する。時点が不明ならその旨と確認できた経路を示す。テスト整理だけの依頼では本体を変更しない。
 
-### 3. Helper の責務を分ける
-
-- setup helper は環境や依存を作る責務に閉じる。
-- fixture helper は入力データや状態を作る責務に閉じる。
-- assertion helper は期待結果の表明に閉じる。
-- policy 判断、期待値計算、production と同じ分岐の再実装を helper に隠さない。
-- helper が複数の責務を持つ場合は、呼び出し側の可読性を保てる範囲で分ける。
-- helper が expected value を生成する場合、production source of truth の写経になっていないか確認する。
-- fake / mock は concrete implementation policy を知らないようにする。fake が policy 判断を持つなら、production owner の contract とズレる risk を書く。
-- assertion helper は「何が壊れたか」を失敗メッセージで示す。巨大な equality だけで contract 名が分からない assertion は避ける。
-- fixture builder は、default が test contract を隠さないようにする。重要 field は test case 内で明示する。
-
-### 3.5 Final-B test quality gates
-
-Final-B comprehensive mode では次を必ず確認する。
-
-#### Contract Mapping Gate
-
-各新規/更新テストについて:
-
-```text
-test:
-contract fixed:
-not fixed:
-production owner:
-caller path:
-counterexample / regression:
-```
-
-- `contract fixed` が書けない test は、名前・配置・assertion を見直す。
-- production implementation detail だけを固定している test は、public contract または owner contract へ寄せる。
-
-#### Counterexample Coverage Gate
-
-- impact recovery / reviewer finding / self-audit で見つけた counterexample が test として残っているか確認する。
-- counterexample が helper の default に埋もれて読めない場合は、test case 内で明示する。
-- success と failure、keep と compact、apply と dry-run、raw と provider-facing など対になる境界は、必要なら sibling case を置く。
-
-#### Helper Responsibility Gate
-
-- setup / fixture / assertion / policy expectation が 1 helper に混ざっていないか確認する。
-- helper 名が責務を表していない場合は rename または分割する。
-- production policy を test helper に写経していたら `MUST` refactor。
-
-#### Table Test Boundary Gate
-
-- table が同じ contract boundary だけを扱っているか確認する。
-- case 数が多く、失敗時にどの contract が壊れたか分からない場合は table を分割する。
-- unrelated edge cases を同じ table に足している場合は focused test file / test function へ分ける。
-
-### 4. テストを追加・更新する
-
-- 整理前に検出できた失敗を、整理後も同じ契約に対して検出できることを確認する。
-- 意図的に変えない behavior も、回帰リスクがある場合は固定する。
-- regression test は、失敗条件や再現 path が分かる名前にする。
-- table test は網羅性より境界の読みやすさを優先し、無関係なケースを同じ table に混ぜない。
-- counterexample test は、入力、期待 contract、なぜそれが regression なのかが test 名または assertion から分かるようにする。
-- helper 抽象化で test 本体から重要条件を消しすぎない。重要な contract field は test body に残す。
-- 本体修正も依頼され、直前の実装差分が不具合を生んだと確かめられた場合に `post-implementation-impact-recovery` を使う。発生時点が不明なら、その旨と確認できた経路を報告する。
-
-### 5. 実装後セルフレビュー
-
-完了報告の前に、実際の diff を見て確認する。
-
-- test refactor が production behavior を変えていないか。
-- 新しいテストが巨大 test file の責務混在を悪化させていないか。
-- helper が setup / fixture / assertion / policy を混ぜていないか。
-- production code の実装詳細や source of truth をテスト側に複製していないか。
-- 古い contract を前提にした helper、fixture、互換テストが残っていないか。
-- 分割した場合、移動漏れや重複した検証がないか。
-- 新しいテストが production logic の写経ではなく、独立した期待 contract を表明しているか。
-- regression / counterexample が helper default に隠れていないか。
-- 整理を行った箇所で、元のテストが検出できた失敗を引き続き検出できるか。
-
-### 6. 検証する
-
-- まず該当 package / focused test を実行する。
-- shared helper や広い test file 分割に触れた場合は、影響する package の broader test も実行する。
-- caller 経由 test を移動/追加した場合は、pure unit test だけでなく caller package test も実行する。
-- Final-B comprehensive mode では、test boundary refactor 後に `git diff --check` を実行する。
-- 検証を省略した場合は理由を明記する。
-
-## 報告時に含める内容
-
-必要に応じて簡潔に含める。
-
-- test boundary refactor と判断した理由
-- Final-B comprehensive mode か通常 mode か
-- test diff inventory の要約
-- 明確にした test owner / helper boundary
-- 指定された構造確認で見つかった問題と、その根拠
-- 追加・更新した regression coverage
-- 実施した整理と、その整理で検証しやすくなった挙動
-- 実行した verification
-- 残る test debt がある場合は file / function / helper 単位で具体的に示す
-
-## Style constraints
-
-- テスト整理を名目に、今回の behavior と無関係な大規模移動を混ぜない。
-- テストが読みにくくなる helper 抽象化は避ける。
-- 失敗時に何が壊れたか分かる assertion を優先する。
-- 未解決の問題を報告する場合は、その箇所とテストへの影響を示す。
+検出すべき条件の追加や計測は `test-coverage-improvement`、原因の特定は `bug-investigation` を使う。本体の修正も依頼され、直前の実装差分に起因する影響漏れを確認したら `post-implementation-impact-recovery` を使う。

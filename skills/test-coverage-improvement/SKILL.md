@@ -1,6 +1,6 @@
 ---
 name: test-coverage-improvement
-description: テスト追加、回帰テスト追加、カバレッジ向上、未カバー branch/error path/state path の検証、coverage gap の解消を依頼された時に使用する。単に行カバレッジを増やすのではなく、未固定の behavior / contract / edge case / failure mode を特定し、focused tests と coverage measurement で価値あるテストを追加する。既存 test file 肥大化や fixture/helper 境界整理が必要な場合は test-boundary-refactor を併用する。
+description: 回帰テストの追加、エラーや状態遷移の検証、カバレッジ改善に使う。仕様と利用者の操作から、まだ検出できない誤りを絞り、再現例と正常対照で検出力を確かめる。準備や検証の責務を整理するときは test-boundary-refactor を併用する。
 ---
 
 # Test Coverage Improvement
@@ -30,7 +30,9 @@ description: テスト追加、回帰テスト追加、カバレッジ向上、�
 
 ## Workflow
 
-### 0. Scope と目的を決める
+### 0. 検出したい誤りを決める
+
+仕様・依頼・利用側から期待結果を決め、変更する挙動と保つ挙動を分ける。実装前・途中・初回検証前と各修正の前後に実装とテストの構造を確認し、現在通っている試験のどれが、何を壊せば失敗するかを調べる。例外や重複が増える、同じ判断に別の指摘が来る、正常と拒否が交互に壊れる、状態の同一性や順序が曖昧になるなどの兆候があれば、最初の指摘からテストの追加と部分修正を止めて設計に戻る。
 
 - 対象 package / feature / file / behavior を明示する。
 - 数字目標だけでなく、固定したい contract / failure mode を言語化する。
@@ -58,7 +60,9 @@ baseline を取れない場合は、理由を明記して focused test から始
 - validation、fallback、unknown、old data/config、partial failure、retry/recovery
 - state transition、cache/session lifecycle、write/read/migration の非対称
 - boundary value、empty / nil / zero value、large input、timeout
-- recent change の周辺、review command が刺しそうな sibling path
+- 変更した判断を共有する別の入口や、直近の指摘で影響が疑われる経路
+
+状態の同一性や順序が結果に影響する場合は、同じ入力の再投入と新しい操作、逆順、再訪、欠測と復旧のうち何を区別するかを決める。例えば再送で重複を防ぐ機能なら、再送で件数が増えないことと、内容が同じでも別の依頼なら件数が増えることを対で試す。
 
 private helper の trivial line、getter/setter、到達不能に近い defensive branch は、価値を説明できない限り優先しない。
 
@@ -73,7 +77,7 @@ private helper の trivial line、getter/setter、到達不能に近い defensiv
 - flaky な clock / random / network / filesystem state に依存しない。必要なら fake / temp dir / deterministic fixture を使う。
 - coverage 数字のためだけに public surface を広げていない。
 
-この gate を満たせないテストは追加しない。代わりに残る gap と理由を報告する。
+この条件を満たさないテストは追加せず、期待値の根拠や検査の入口を見直す。必要な保証が確認できない場合は、残る問題と理由を記録して完了を保留する。
 
 ### 4. Test level を選ぶ
 
@@ -103,6 +107,8 @@ E2E は coverage percentage を上げるための主力にしない。追加す�
 
 ### 7. 再測定する
 
+回帰の検出には `test-boundary-refactor` の「反例と正常対照を同じ条件で試す」を使う。同じ再現例で旧不具合を検出し、修正後の期待結果と、維持する正常例の成功を確かめる。準備の失敗や偶然のタイムアウトは不具合の検出に含めない。重複する試験は、整理後も元の失敗を検出できることを確認してから削除する。
+
 - 追加した focused tests を実行する。
 - 対象 scope の coverage を再測定する。
 - shared helper や広い test boundary に触れた場合は broader tests も実行する。
@@ -119,7 +125,7 @@ E2E は coverage percentage を上げるための主力にしない。追加す�
 
 ## Output format
 
-必要に応じて簡潔に含める。
+既存の仕事記録に該当する結果を短く残す。件数・行数や網羅率の増減だけで成否を決めない。
 
 ```text
 Test coverage improvement:
@@ -127,7 +133,8 @@ Test coverage improvement:
 - baseline:
 - coverage gaps selected:
 - test level selected:
-- tests added/updated:
+- tests added/updated/removed:
+- regression observed / normal control:
 - test owner/helper boundary:
 - coverage after:
 - verification:

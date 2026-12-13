@@ -189,21 +189,30 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   const plan = succeeded(run(f));
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
-  assert.equal(plan.files.length, 391);
+  assert.equal(plan.files.length, 392);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
   assert.equal(existsSync(path.join(f.destination, 'backups')), false);
   rejected(run(f, ['-Mode', 'Verify']), 'OutOfDate');
 
-  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 391);
+  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, plan.files.length);
   const verify = succeeded(run(f, ['-Mode', 'Verify']));
   assert.equal(verify.skillEntrypoints.length, 29);
+  const reviewSkill = '.agents/skills/strict-diff-review';
+  const entry = get(f.destination, reviewSkill + '/SKILL.md');
+  const references = [...entry.matchAll(/\]\((references\/[^)]+)\)/g)].map(match => match[1]);
+  assert.deepEqual(references, ['references/execution-and-output.md']);
+  for (const file of references) {
+    const installed = get(f.destination, reviewSkill + '/' + file);
+    assert.ok(installed.trim());
+    assert.equal(installed, get(repository, 'skills/strict-diff-review/' + file));
+  }
   assert.deepEqual(verify.roleFiles.sort(), [investigator, qa, reviewer, worker]);
   assert.ok(verify.files.every(({ sourceSha256, destinationSha256 }) => sourceSha256 === destinationSha256));
   const applied = snapshot(f.destination);
   assert.equal(succeeded(run(f, ['-Mode', 'Apply'])).writes, 0);
   assert.deepEqual(snapshot(f.destination), applied);
-  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 391);
+  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, plan.files.length);
   for (const [name, file] of Object.entries(before)) assert.deepEqual(snapshot(f.destination)[name], file);
   assert.deepEqual(Object.keys(snapshot(f.destination)).sort(), [...Object.keys(before), path.normalize(stateFile)].sort());
   assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).status, 'NothingToRestore');

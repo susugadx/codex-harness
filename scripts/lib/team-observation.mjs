@@ -48,7 +48,7 @@ function sumUsage(rows) {
   return result;
 }
 
-function usageInput(source) {
+export function usageInput(source) {
   if (!object(source)) return null;
   const pickCounts = value => {
     if (!object(value) || counts.slice(0, -1).some(key => value[key] != null && !timestamp(value[key]))) {
@@ -82,6 +82,18 @@ function usageInput(source) {
   };
 }
 
+export function modelInput(meta) {
+  const verified = meta?.verified;
+  if (verified != null && typeof verified !== 'boolean') throw new Error('invalid model verification');
+  const confirmed = verified === true && digest(meta.modelEvidence);
+  const model = confirmed ? allowed(meta.model, models) : null;
+  return {
+    model,
+    effort: confirmed ? allowed(meta.effort, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) : null,
+    speed: confirmed ? allowed(meta.speed, ['standard', 'fast', 'ultrafast']) : null,
+  };
+}
+
 function run(attempt, meta) {
   const { started, ended = null, state } = attempt;
   if (!validId(attempt.id) || !timestamp(started) ||
@@ -106,16 +118,13 @@ function run(attempt, meta) {
       (measuredThrough === null || (activeMs ?? 0) + (waitingMs ?? 0) > measuredThrough - started)) {
     throw new Error('invalid measured phase time');
   }
-  const verified = meta?.verified;
-  if (verified != null && typeof verified !== 'boolean') throw new Error('invalid model verification');
-  const model = verified === true && digest(meta.modelEvidence) ? allowed(meta.model, models) : null;
+  const { model, effort, speed } = modelInput(meta);
   const trial = {
     id: attempt.id, role: attempt.role, state, started, ended, observedThrough, activeMs, waitingMs,
     kind: allowed(attempt.kind, ['initial', 'fix', 'infra-retry']),
     targetId,
     parent: meta?.parent ?? null, model, modelEvidence: model ? hash(meta.modelEvidence) : null,
-    effort: model ? allowed(meta.effort, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) : null,
-    speed: model ? allowed(meta.speed, ['standard', 'fast', 'ultrafast']) : null,
+    effort: model ? effort : null, speed: model ? speed : null,
     rework: allowed(meta?.rework, ['same-cause', 'upward', 'parent-takeover', 'reinvestigation', 'extra-check']),
     usage: usageInput(meta?.usage),
   };
@@ -135,7 +144,7 @@ function outcomeHistory(entries = [], start) {
   return [...byTime].sort(([left], [right]) => left - right);
 }
 
-function normalizeRecord(record) {
+export function normalizeRecord(record) {
   const { project, work, measurement = {} } = record ?? {};
   const key = observationWorkKey(project, work?.workId);
   if (!timestamp(work.start) ||

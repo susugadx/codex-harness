@@ -421,33 +421,67 @@ test('retry without a digest enumerates only this scope and requires a choice if
   assertAmbiguous();
 });
 
-test('UTF-8 text including a BOM and format characters round trips through save and Bridge input', t => {
-  const f = fixture(t);
-  const input = Buffer.from('\ufeff# 日本語\r\n👩\u200d💻 واژه\u200cها \u200e\r\n');
-  const local = f.save(f.local, { input });
-  assert.equal(local.status, 0, local.stdout);
-  assert.deepEqual(readFileSync(local.json.local.file), input);
-  f.configure('reject');
-  const args = [...f.local, ...f.connection];
-  const rejected = f.save(args, { input });
-  assert.equal(rejected.status, 2, rejected.stdout);
-  assert.equal(rejected.json.registration.reason, 'bridge_rejected');
-  assert.deepEqual(readFileSync(rejected.json.local.file), input);
-  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
-  const retried = f.cli('retry', args);
-  assert.equal(retried.status, 2, retried.stdout);
-  assert.deepEqual(retried.json.local, rejected.json.local);
-  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+function assertPrivateMarkerOmitted({ stdout, json }, privateMarker) {
+  assert.ok(!stdout.includes(privateMarker), 'the raw report contains private text');
+  // Unicode エスケープは復号してから検査する。項目名への混入も調べる。
+  function check(value) {
+    if (typeof value === 'string') assert.ok(!value.includes(privateMarker), 'the decoded report contains private text');
+    else if (value !== null && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        check(key);
+        check(child);
+      }
+    }
+  }
+  check(json);
+}
 
-  const outputs = path.join(f.root, 'outputs-for-review');
-  mkdirSync(outputs);
-  writeFileSync(path.join(outputs, 'report.md'), input);
-  const grant = f.cli('draft-grant', [
-    '--root', outputs, '--file', 'report.md', '--id', 'manual-1', ...f.identity
-  ]);
-  assert.equal(grant.status, 0, grant.stdout);
-  assert.equal(grant.json.sha256, sha256(input));
-});
+for (const { name, input, privateMarker } of [
+  {
+    name: 'UTF-8 text including a BOM and format characters round trips through save and Bridge input',
+    input: Buffer.from('\ufeff# 日本語\r\n👩\u200d💻 واژه\u200cها \u200e\r\n'),
+    privateMarker: 'واژه\u200cها',
+  },
+  {
+    name: 'private marker survives local save and retry but stays out of reports and grant drafts',
+    input: Buffer.from('# report\r\nfictional-private-body-314\r\n'),
+    privateMarker: 'fictional-private-body-314',
+  },
+]) {
+  test(name, t => {
+    const f = fixture(t);
+    assert.ok(input.includes(privateMarker));
+    const local = f.save(f.local, { input });
+    assert.equal(local.status, 0, local.stdout);
+    assert.deepEqual(readFileSync(local.json.local.file), input);
+    assertPrivateMarkerOmitted(local, privateMarker);
+    f.configure('reject');
+    const args = [...f.local, ...f.connection];
+    const rejected = f.save(args, { input });
+    assert.equal(rejected.status, 2, rejected.stdout);
+    assert.equal(rejected.json.registration.reason, 'bridge_rejected');
+    assert.deepEqual(readFileSync(rejected.json.local.file), input);
+    assertPrivateMarkerOmitted(rejected, privateMarker);
+    assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+    rmSync(f.capture);
+    const retried = f.cli('retry', args);
+    assert.equal(retried.status, 2, retried.stdout);
+    assert.equal(retried.json.registration.reason, 'bridge_rejected');
+    assertPrivateMarkerOmitted(retried, privateMarker);
+    assert.deepEqual(retried.json.local, rejected.json.local);
+    assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+
+    const outputs = path.join(f.root, 'outputs-for-review');
+    mkdirSync(outputs);
+    writeFileSync(path.join(outputs, 'report.md'), input);
+    const grant = f.cli('draft-grant', [
+      '--root', outputs, '--file', 'report.md', '--id', 'manual-1', ...f.identity
+    ]);
+    assert.equal(grant.status, 0, grant.stdout);
+    assert.equal(grant.json.sha256, sha256(input));
+    assertPrivateMarkerOmitted(grant, privateMarker);
+  });
+}
 
 test('the same specified Windows profile recovers if its missing config is created with different casing',
   { skip: process.platform !== 'win32' }, t => {

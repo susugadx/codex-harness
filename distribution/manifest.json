@@ -65,7 +65,7 @@
     {
       "kind": "skill",
       "id": "bug-investigation",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -522,7 +522,7 @@
     {
       "kind": "skill",
       "id": "post-implementation-refactor",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],

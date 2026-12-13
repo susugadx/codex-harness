@@ -8,7 +8,7 @@ description: 実装後の差分で、手動と自動の片側だけが古い挙�
 この skill は、実装後に「影響範囲が足りなかった」「契約を壊したかもしれない」「片側 path だけ直して反対側が未対応」と分かった時に使う。
 reviewer finding が出た後だけでなく、Goal の最後や大きめの実装完了前に、実装者自身が current diff を recovery 対象として自己監査する時にも使う。
 
-直前の差分と期待する契約を対応づけ、呼び出し元から実際の挙動を確かめる。調査・計画の依頼は根拠の報告までとする。本体を直すのは、今回の差分で生じた食い違いを示せて、依頼に修正が含まれる場合に限る。
+直前の差分と期待する契約を対応づけ、呼び出し元から実際の挙動を確かめる。調査・計画・レビューだけの依頼は報告までとする。実装・修正の依頼では、契約の食い違いを直す判断と、挙動を保って構造を整理する判断を分ける。
 
 ## When to use
 
@@ -29,25 +29,24 @@ reviewer finding が出た後だけでなく、Goal の最後や大きめの実�
 - read-only review が目的。この場合は `strict-diff-review` を使う。
 - 原因不明のテスト失敗や既知バグ調査が目的。この場合は `bug-investigation` を使う。
 - 外部挙動を変えずに構造だけ整える目的。この場合は `post-implementation-refactor` を使う。
-- typo、文言変更、comment-only、単一 owner の局所修正。
-- unrelated cleanup や大規模再設計。
+- 文言や単一箇所の局所修正で、実装とテストの構造を確認し、ほかの経路への影響漏れがないと分かった場合。
+- 今回の契約と無関係な整理や再設計。
 
 ## Hard rules
 
-- 修正する契約と採用範囲を先に確認する。指摘文から保証を自動で増やさず、採用した原因の別経路と維持する正常対照を修正前後に確かめる。
-
-- 対象となる差分、今回変えるはずだった挙動、修正を依頼された範囲を確認する。
+- 実装前・途中・初回検証前と各修正の前後に、実装とテストの構造を確認する。指摘文から保証を自動で増やさず、採用した原因の別経路と維持する正常対照を修正前後に確かめる。
+- 対象の差分、修正する契約、今回変えるはずだった挙動、依頼と採用した修正の範囲を先に確認する。
 - 未テストの経路は、まず期待結果と照合する。壊れる入力、失敗するテスト、または食い違いを示す具体的なコード経路があれば、直前の変更との関係を確かめる。
-- 期待どおりなら本体の変更は不要。判断に必要な検証ができない場合は、未確認の経路と理由を報告する。
+- 期待どおりなら挙動の変更は不要。判断に必要な検証ができない場合は、未確認の経路と理由を報告する。
 - finding がある場合、指摘文を「実装すべき contract」ではなく「壊れた contract の症状」として扱い、同じ分類ミス / 情報欠落ミスが sibling surface にないか確認する。
 - `make ci-check` や package test の通過だけで impact recovery を完了扱いしない。focused counterexample / contract test / caller 経由 test のどれで gap を閉じたかを示す。
-- ユーザーが「最善の修正案」「堅牢な修正計画」「owner から直す」と求めている review follow-up では、最小 patch を default にしない。finding を owner / source of truth / caller / final observation / test closure へ分解してから修正方針を出す。
+- 初回の指摘から期待の根拠、挙動を決める場所、直接の利用側、同じ判断の別経路、最終結果と検出するテストをたどる。実装とテストのどちらに原因があるか、両方の整理が要るかを確認する。
 - 仕様を広げる必要が出た場合は、ユーザー要求または既存 contract から根拠を示す。
 - 根拠のない挙動変更を混ぜない。
 - unrelated refactor を混ぜない。
 - テストを弱めない。
 - compatibility / migration / existing state を壊す可能性がある場合は、未確認のまま完了扱いしない。
-- 同じ原因の指摘が続いたら、判断を共有する呼び出し元と対になる経路を確認する。挙動を保つ追加整理は、依頼に含まれ、解消すべき構造上の問題がある場合に行う。
+- 例外や重複が増える、同じ判断に別の指摘が戻る、正常と拒否が交互に壊れる、状態の同一性や順序が曖昧なら、初回から部分修正を止め、判断の置き場と検証方法を見直す。
 
 ## Workflow
 
@@ -88,7 +87,7 @@ git ls-files --others --exclude-standard
 - `HELPER_OVERGENERALIZATION`: 意味の違う family / surface / side effect / data output を汎用 helper にまとめ、保守上ではなく correctness 上の分岐漏れを生んでいる。
 - `STRUCTURAL_ONLY`: contract は閉じており、残りは構造整理だけ。
 
-`STRUCTURAL_ONLY` は構造上の所見として扱う。自己点検では該当する問題がなくてもよい。試した入力と観測結果が契約どおりなら `NO_CHANGE` とする。
+`STRUCTURAL_ONLY` を含め、挙動と構造の処置を「3. Repair decision」で決める。
 
 ### 1.5 Counterexample-first gate
 
@@ -101,7 +100,7 @@ git ls-files --others --exclude-standard
 
 ### 1.55 Best-fix test closure map
 
-reviewer finding や self-audit finding を修正計画へ変換するときは、次の map を短く作る。これは最小 patch を禁止するものではない。最小 patch でよい場合も、owner と再発防止 test が明確なことを確認する。
+レビューや自己点検の指摘を修正計画へ変換するときは、次のうち該当する内容を既存の仕事記録に短く残す。局所修正でよい場合も、挙動を決める箇所と再発を検出するテストを明確にする。
 
 ```text
 finding:
@@ -126,7 +125,7 @@ finding 種別ごとの標準 test closure:
 - helper overgeneralization: semantic role が違う family を同じ helper strategy で扱ってよいかを sibling case で固定する。無理なら owner 側で strategy を分ける。
 - test drift / fixture drift: production 修正だけで閉じず、fake / fixture / assertion helper が古い contract を隠していないか確認し、必要なら `test-boundary-refactor` に移行する。
 
-最善修正案を出す場合、計画には「どの test が次回この finding を落とすか」を含める。test を追加しない場合は、既存 test / invariant / caller path が同じ failure を落とす根拠を file / function 単位で書く。
+どの試験で再発を検出するかを示す。テストを追加しない場合は、既存の検査で同じ誤りを検出できる根拠や、実行できない理由と代替検証を具体的なファイル・関数と結び付ける。
 
 ### 1.6 Mandatory gates by change type
 
@@ -141,6 +140,13 @@ provider-facing history / prompt / projection / compaction / redaction / summari
 - rehydrate 不能な `data-bearing` / `unknown` output は丸ごと omit 禁止。keep、または first/last compact、selected evidence、hash + retained excerpt など情報を残す strategy にする。
 - `curl` / `wget` / HTTP client / database query / MCP result / web search / file dump / command output that returns JSON or table は data-bearing として疑ってから判定する。
 - secret / credential を含む場合は、data preservation より redaction / keep 禁止 policy を優先し、final sink leak test を置く。
+
+#### 出力の保護
+
+秘密情報や外部入力の出力に関わる場合は、初回から、指摘の有無や繰り返しを問わず確認する。`strict-diff-review` の `references/execution-and-output.md` の「秘密情報・外部入力の出力」に従い、変更の影響を受ける全出力先と、同じ保護契約で漏えいが疑われる既存の入口を列挙する。
+
+- パッケージをまたいでも最終出力から入力へたどる。出力し得るすべての文字列について、外部由来のメタデータを含めて保護を担う箇所を特定する。秘密値の除外が必要な経路では各項目を `sanitized` / `validated-constrained` / `generated` / `not emitted` に分類する。URL は秘密を含むキーと、通常のキーに秘密値が入る場合も確認する。
+- 非公開原本を保つ契約は、保存や利用が許される範囲と完全性を別に記す。各経路で架空の秘密値と正常対照を使い、出力先ごとの条件を最終結果まで検証する。実際の秘密値を使わない。資料や経路を確認できなければ保留する。
 
 #### Classifier precedence matrix gate
 
@@ -189,11 +195,11 @@ test:
 - success / error / retry / recovery
 - tests / fixtures / fakes / snapshots
 - docs / generated / examples
-- mandatory gates: provider-facing data-loss / classifier precedence / generic helper strategy の該当有無と結果
+- mandatory gates: provider-facing data-loss / 出力の保護 / classifier precedence / generic helper strategy の該当有無と結果
 
 `not checked` は理由と残リスクを書く。重要 path が `not checked` のままなら完了扱いしない。
 
-レビュー指摘が連続した場合は、最新の指摘箇所だけでなく、次の surface を impact closure map に必ず含める。
+指摘が連続した場合や、初回でも部分修正を止めた場合は、次の各経路を確認して結果を記録する。対象外は該当しない理由をまとめてよい。
 
 - owner package の unit test
 - caller package 経由の lifecycle / integration test
@@ -203,14 +209,12 @@ test:
 - managed state を再生成する path
 - shared context を読む path と書く path
 - warning / display path と actual execution path
-- 同じ security / redaction contract で review finding が連続した場合は、output sink inventory を作り、全 emitted string field の sanitization owner と final sink leak test を閉じる。
-- raw capture / DTO、normalized domain 型、sanitized output 型、final response serializer が複数 package にまたがる場合は、field 単位の局所修正で止めない。実際の final sink から逆算し、各 emitted field を `sanitized` / `validated-constrained` / `generated` / `not emitted` に分類して closure map に含める。
-- metadata と見える field でも raw / external input 由来なら trusted 扱いしない。screenshot metadata、browser metadata、provider metadata などは sanitize owner または validate owner を closure map に含める。
-- URL redaction が関係する場合は、secret-bearing key、benign key + secret-like value、encoded / nested URL value、query、fragment を impact closure に含める。
 
 ### 3. Repair decision
 
-次の順で判定する。未テストだけなら先に検証し、期待結果との食い違いが確認できるまで本体を変更しない。
+未検証の経路は先に確認する。契約の食い違いと構造の問題をそれぞれ判定し、どちらかに必須の修正が残れば完了にしない。元の依頼で修正を求められた既存不具合は、直前の差分の影響漏れと区別し、元の仕事で引き続き修正する。
+
+#### 契約の食い違い
 
 `FIX_NOW` は、次のすべてを満たす場合に選ぶ。
 
@@ -218,19 +222,20 @@ test:
 - 直前の差分が食い違いを生んだ、または意図した仕様変更が対になる経路に届いていないことを説明できる。
 - 修正が今回の依頼範囲に含まれる。テスト・資料だけにずれがある場合は、その箇所を修正する。
 
-`SPLIT_TASK`:
+`SPLIT_TASK` は、次のように別の判断や仕事が必要な場合に選ぶ。分割しても、受け入れ条件の違反や重大・影響不明の問題は処置が済むまで保留する。
 
-- 確認した問題が今回の差分より前からある、または修正が依頼範囲を超える。根拠と影響を報告する。
+- 今回の差分より前からある範囲外の問題など、修正が依頼範囲を超える。根拠と影響を報告する。
 - 別の共有契約の変更、データ移行、公開仕様の決定が必要になる。
 
-`NO_CHANGE`:
+`NO_CHANGE` は、確認した入力・経路が期待どおりで挙動の修正を要しない場合に選ぶ。検証できなかった場合は判定を保留し、`not checked` と理由を記録する。
 
-- 確認した入力・経路が期待どおりで、本体の修正を要しない。検証できなかった場合は判定を保留し、`not checked` と理由を記録する。
-- 挙動が正しく、構造整理だけが残る。
+#### 挙動を保つ構造の整理
+
+`post-implementation-refactor` の `MUST` / `SHOULD` / `NO` で判定する。例えば本体と同じ分類で期待値を作り回帰を見逃すテストは、挙動が契約どおりでも `NO_CHANGE` と `MUST` の組み合わせになる。実装やテストを整理できない事情があり保証が未確認なら保留する。
 
 ### 4. Repair execution
 
-`FIX_NOW` の対象だけを修正する。確認した入力と期待値を残し、修正後に同じ操作を再実行する。
+依頼範囲で契約の食い違いを直すのは `FIX_NOW` のときだけ。これとは別に、承認範囲の `MUST` は `NO_CHANGE` の場合もこの作業で整理する。確認した入力と期待値を残し、修正後に同じ操作を再実行する。
 
 - contract owner / source of truth 側を修正する。
 - call site special case で逃がさない。
@@ -244,14 +249,9 @@ test:
 - tests / fixtures / fakes を production contract に合わせる。
 - docs / generated / examples が source of truth から派生する場合は、所定の生成コマンドを使う。
 
-実装修正中に構造整理が必要になった場合:
-
-- contract を閉じるために必要な整理は実施する。
-- behavior-preserving な後片付けは `post-implementation-refactor` に残す。
-
 ### 4.5 修正後の確認
 
-当初の不具合と、同じ契約を使う経路を確認する。別の構造整理が役立ちそうなら、具体的な箇所と理由を報告する。指摘の件数や helper を追加したことだけで別の作業を始めない。
+修正ごとに実装とテストの構造を見直し、当初の不具合、正常対照、同じ契約を使う経路を確認する。意図して変える動作と維持する動作を分け、検出力を確認する。回帰や必要な整理が残れば修正に戻る。
 
 ### 5. Verification
 
@@ -264,13 +264,13 @@ test:
 
 ## Final report
 
-必ず以下を含める。
+既存の仕事記録と検証結果を参照し、以下を簡潔にまとめる。共通の根拠を指摘ごとに転記する必要はない。
 
 - recovery 対象にした直前 diff / finding
 - gap classification
 - counterexample / mandatory gate の結果
 - impact closure map の要約
-- `FIX_NOW` / `SPLIT_TASK` / `NO_CHANGE` の判定、または判定を保留した理由
+- 契約の食い違いと構造の整理それぞれの判定、または判定を保留した理由
 - 実施した修正
 - 明確にした owner / source of truth
 - compatibility / contract を閉じた根拠

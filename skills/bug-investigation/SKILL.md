@@ -8,6 +8,8 @@ description: 具体的な症状、テスト失敗、回帰疑いの原因を、�
 この skill は、既知の症状や失敗について、すぐ patch しに行かず、原因と影響範囲を切り分けるための workflow を追加する。
 調査依頼では、期待結果と実際の食い違い、その原因と影響を根拠とともに報告して完了する。修正依頼では、その結果を使って実装と回帰検証に進む。
 
+修正する場合は、実装前・途中・初回検証前と各修正の前後に、実装とテストの構造を確認する。例外や重複が増える、同じ判断に別の指摘が来る、正常と拒否が交互に壊れる、状態の同一性や順序が曖昧になるなどの兆候があれば、初回から部分修正を止める。判断を置く場所と検証方法を見直し、実装とテストの再構成も検討する。詳しい原因調査を省く場合もこの確認は行う。
+
 ## 目的
 
 - 期待挙動、実際の挙動、再現条件を分ける。
@@ -24,9 +26,11 @@ description: 具体的な症状、テスト失敗、回帰疑いの原因を、�
 - runtime error、panic、race、timeout、flaky test、provider/API error を調べる。
 - 修正範囲や owner がまだ分からない。
 
-## 適用しないケース
+## 詳しい原因調査を省けるケース
 
-- typo、comment-only、明白な one-line local fix。
+小さな修正は、期待の根拠、動作を決める場所、利用側、同じ判断の別経路とテストの検出力を確認し、影響が閉じていればそこで直す。
+
+- 誤字やコメントの訂正、原因と影響が一か所に閉じた一行の修正。
 - 既知症状がなく、課題を探す read-only scan。この場合は別の audit / risk scan として扱う。
 - すでに原因と修正方針が明確で、実装に入るだけの場合。
 - GitHub Actions のログ取得や PR check 調査が主目的の場合。利用可能なら GitHub 専用 workflow / skill を優先する。
@@ -91,11 +95,11 @@ description: 具体的な症状、テスト失敗、回帰疑いの原因を、�
 - dead code cleanup: 古い fallback / compatibility / unreachable branch が原因。
 - package boundary map: owner が分からず、まず read-only で責務地図が必要。
 
-必要な skill があれば、実装修正へ進む前にその workflow に引き継ぐ。
+調査結果を必要な専門手順に引き継ぐ。修正中の整理には `post-implementation-refactor`、テストの構造整理には `test-boundary-refactor` を使う。
 
 ### 5. テスト方針を決める
 
-- 失敗を再現する regression test を追加できるか。
+- 利用者の期待を根拠に、旧不具合を検出し、正常例を通すテストを用意できるか。状態が関わる場合は、再投入と新操作、逆順、再訪、欠測のうち該当する条件を選ぶ。
 - 既存 behavior を固定する characterization test が必要か。
 - どの focused tests を実行するか。
 - どの broader verification が必要か。

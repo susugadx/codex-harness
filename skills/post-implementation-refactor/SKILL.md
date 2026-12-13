@@ -1,244 +1,59 @@
 ---
 name: post-implementation-refactor
-description: 実装とテストの後で、直前の差分が生んだ判断の重複、責務の混在、テストの実装依存を、外部挙動を保って整理するときに使う。計画やリポジトリが明示した実装後の構造確認にも使える。
+description: 実装中、実装後、各修正の前後に、判断の重複や責務の混在、テストの実装依存を調べ、既存の保証を保つために必要な整理を行う。指定された包括的な構造確認（Final-B）にも使う。
 ---
 
-# Post Implementation Refactor
+# 実装とテストの構造を見直す
 
-ユーザーや計画が実装後の構造確認を指定した場合、または今回の差分に解消すべき構造上の問題を特定した場合に使う。対象は直前の差分と、それに直接関係する実装・テストに絞る。
+小さい修正も、実装前・途中・初回検証前と各修正の前後に、変える挙動と保つ挙動、判断の置き場、利用側とテストを確認する。重複や影響漏れが疑われるとき、構造悪化の兆候や所見の集中があるとき、または構造確認を指定されたときは、以下で整理の要否を決める。
 
-既存の計画が Final-B（包括的な構造確認）を指定している場合は、指定範囲の production code と test code を確認する。編集の要否は、見つかった問題と計画で合意した完了条件で判断する。
+調査・レビューだけの依頼では編集しない。読み取り専用の差分レビューは `strict-diff-review`、原因不明なら `bug-investigation`、実装前に重複を避ける準備は `preparatory-refactor` を使う。挙動を変える修正には依頼と契約上の根拠が要る。共有契約は `shared-contract-change`、変更の影響漏れは `post-implementation-impact-recovery` と照合し、挙動を保つ整理の効果と分けて確かめる。
 
-## Purpose
+## 1. 判断の所在を追う
 
-- 直前 diff に増えた局所パッチ臭を確認し、behavior-preserving に整理する。
-- wrong owner に入った判断ロジックを responsibility owner へ寄せる。
-- duplicate source of truth を増やした差分を、単一の owner / source of truth に寄せる。
-- default / fallback / validation / serialization / execution policy / state transition の重複や分散を減らす。
-- fake runner / test helper / fixture に concrete implementation policy が漏れていないか確認する。
-- 構造確認の結果、対象の責務とテストが既に分かれていれば、確認した根拠を短く報告して完了する。
+基準からの全差分、ステージの内外、未追跡を確認する。変更したファイルと責務を、実装・テスト・資料・生成物・設定に分ける。通常の整理でも、後述の Final-B でも、次の範囲を調べる。確認済みの根拠を使い、変わった前提を見直す。
 
-## When to use
+1. 依頼・仕様・既存の利用例から、利用者が何を入力し、最後に何を観測するかを決める。変更した処理から定義、直接の呼び出し元、同じ判断を使う別経路や同じ役割の補助関数を検索する。
+2. その処理が扱う列挙値、理由コード、状態、分類名、代替表示を挙げる。定義を変えていない値も、パッケージをまたいで検索し、全利用先を列挙する。例えば既存の理由を返す条件だけを変える場合も、保存済みの値を読む処理やその表示まで調べる。
+3. 新規・変更した分岐、補助関数、設定、既定値、代替処理、検証、保存・読込、出力の直列化、実行条件、状態遷移、失敗と回復の判断元を挙げる。方針が呼び出し元や表示側に漏れていないか調べる。表示と実行、手動と自動、設定・資料・生成元と生成物を突き合わせ、片側更新や生成物の手編集も確かめる。分岐が増えたら、条件の組み合わせや優先順位、状態遷移を正常例と失敗例で確かめる。
+4. 変更したテスト、入力例、代替実装、準備・検証用の関数、表形式のケースと、同じ補助を使う全テストを検索して挙げる。どの契約が壊れたらどこで失敗するか、準備・操作・期待値・結果を見分けられるかを確認する。テストや代替実装が本体の判断を写していないか、同じ表に別の契約を混ぜていないかを見る。
 
-- ユーザーまたは計画が、実装済み差分の構造確認・整理を求めている。
-- 同じ判断が呼び出し側と定義側に重複した、または同じ helper が異なる意味の値に誤って共通の扱いを適用するなど、今回の変更による問題を特定した。
-- 新しいテストが production の判断を複製し、その判断が壊れてもテストが通るなど、実装とテストの結び付きに具体的な問題がある。
+テストの構造を整理するときは、編集前から `test-boundary-refactor` に従う。準備と期待値が混ざっているなど検証を妨げる場合も同様に、テストの責務を決め、整理前に検出した失敗を整理後も同じ契約で検出できるか確かめる。
 
-## When not to use
+例外や重複が増える、同じ判断に別の指摘が来る、正常と拒否が交互に壊れる、状態の同一性や順序が曖昧なら、最初の兆候で継ぎ足しを止める。原因名や回数を待たない。
 
-- まだ実装が終わっていない。
-- 実装前に構造整理する場合。この場合は `preparatory-refactor` を使う。
-- shared contract change かどうかを判定したい場合。この場合は `shared-contract-change` を使う。
-- read-only review したい場合。この場合は `strict-diff-review` を使う。
-- 既知バグの原因調査が目的の場合。この場合は `bug-investigation` を使う。
-- typo / comment-only / owner が明確な単一ファイル修正。
-- 大規模再設計や unrelated cleanup。
-- レビュー finding の修正を行う task。
+同じファイルやパッケージに所見が集中したとき、または修正が蓄積したときは、個別の修正に入る前に次を確認する。初回に異なる判断への所見が集まった場合も含める。
 
-## Hard rules
+- 指摘された関数が判断を置くべき場所か。ファイルや関数に混在する責務を挙げ、意味の異なる入力に同じ既定値や代替処理を使う補助関数も調べる。
+- 判定の集約、生成・解析・表示の分離、ファイルやパッケージの分割、テストの分離でどの問題が解消するかを比べる。パッケージを分けると公開項目や呼び出し側の負担が増える場合は、同一パッケージで責務を分ける場合と比較する。
 
-- 新機能追加禁止。
-- 外部挙動変更禁止。
-- 仕様変更禁止。
-- unrelated cleanup 禁止。
-- テストを弱めること禁止。
-- 整理に入る前に既存の期待結果を確かめる。整理中に挙動が変わったときは同じ入力を変更前後に通す。
-- refactor 対象は直前 diff とその周辺 owner に限定する。
-- Final-B comprehensive mode では「周辺 owner」を狭く解釈しない。直前 diff が触った package、direct callers、sibling implementations、test/fake/fixture/helper、generated/docs/config の source-of-truth chain までは対象に含める。
-- ファイルの行数や helper の追加は調査の手掛かりにする。分割・抽出を行う条件は、それによって今回の差分にある具体的な問題を解消できること。
-- テストの setup、fixture、assertion が混ざり、挙動の検証を妨げている場合は、該当するテストに `test-boundary-refactor` を使う。
-- behavior-preserving に実施できる `MUST` refactor は final report 前に実施する。
-- `MUST` refactor が外部挙動変更を必要とする場合は、この skill の対象外として別タスク化を報告する。
-- 必要な整理は、直接影響する呼び出し元とテストまで反映する。独立した改善は `SHOULD` として今回の対象から分ける。
-- refactor 不要と判断する場合は、owner / source of truth / diff 根拠を示す。
-- 今回の整理が生んだ回帰は、担当箇所で元の挙動に戻し、発見した入力で確認する。整理前からある不具合は、発生条件と利用者への影響を記録する。
-- patch accumulation incident では、focused bugfix と test 通過だけで完了してはいけない。owner map と split/extraction/test-boundary 判定を行い、behavior-preserving に閉じられる `MUST` refactor は実施する。
+例えば台帳の集計で、届いた応答を「未実施」と表示したとする。試行から応答を探す処理に加え、届いた応答からどの試行に帰属できるかを調べる。帰属できた所見を残す条件と、検査として採用する条件を分ける。試行も応答もない場合、応答のみの場合、正常に照合できる場合で表示と持ち越しを確かめる。
 
-## Workflow
+## 2. 整理するかを決める
 
-### 0. Mode switch
+- **MUST** は、今回増えた重複や判断の誤配置、既存の分散が原因の再発、検出できない回帰など、今回解消すべき問題。本体の判断を写したテストや、次の同種変更で特例の継ぎ足しが必要になる実装も含む。直接関わる実装とテストを一緒に直す。規模を理由に残さず、削除、移動、分割、広い書き換えも選ぶ。
+- **SHOULD** は、今回の契約・安全性・受け入れを損なわず切り分けられる改善。理由と残る影響を記す。重大・不明な影響や未完了の必須検証をここに移さない。
+- **NO** は、判断の根拠が一つに定まり、利用側がそれに従い、テストが契約を独立に検証できる場合。整理を加えない。
 
-最初に「ここからは実装ではなく post-implementation refactor pass」と明示する。
-production diff / test diff / generated/docs/config diff / staged / unstaged / untracked を確認する。
+単独で受け入れ・検証・統合・復元ができ、中間状態も契約を守れる変更は、検査の重複も考慮して PR を分ける。判断元と利用側を同時に更新しないと契約が崩れる場合は一緒に扱う。
 
-確認コマンドの基本形:
+共有契約、権限や機密情報、状態の寿命、パッケージの分割が主な論点になったら、該当する専門手順に引き継ぐ。挙動の変更が不可欠なら、整理とは別の修正として扱って根拠と承認範囲を確認し、範囲外のものは別の仕事として報告する。必須の整理や保証の確認が済まなければ保留する。
 
-```bash
-git status --short
-git diff --stat
-git diff --name-status
-git diff
-git diff --cached --stat
-git diff --cached --name-status
-git diff --cached
-git ls-files --others --exclude-standard
-```
+整理で実施するのは承認範囲の MUST に限る。挙動を決める箇所に判断を集め、処理や入力例を作る関数は責務が分かる名前にする。仕様・外部挙動を変えない。必要な仕様変更を整理と称して混ぜず、承認範囲を確かめる。根拠のない機能追加、関連しない既存負債の一掃、行数だけを理由にした分割、将来のためだけの抽象化を避ける。問題が解消しない単なる移動で済ませない。
 
-### 1. Diff inventory
+## 3. 包括的な確認を指定された場合
 
-直前 diff を短く整理する。
+本人または計画が Final-B を指定した場合は、1 節で列挙した全利用先を含め、指定範囲全体で実装差分とテスト差分を分けて確認する。変更したパッケージ内で同じ責務を扱う箇所、直接の利用側、同じ役割を持つ別の実装、テスト用の代替実装・入力例・補助関数、生成物・資料・設定の原本まで含め、以下の4点を必ず確認する。
 
-- 変更ファイル
-- production / test / docs / generated / config の分類
-- 変更された責務
-- 追加された分岐 / helper / config / fallback / validation / serialization / execution policy / test fixture
-- 直接 caller / references
-- test owner / fixture owner
-- Final-B comprehensive mode では、production diff と test diff を別々に inventory し、両方に対して owner / source of truth / helper boundary を確認する。
-- 新規または変更された helper / classifier / placeholder / strategy / fallback / state field / report field / status line / fixture / fake / assertion helper / table test を列挙する。
-- 影響範囲は「差分に出たファイル」だけで打ち切らない。direct callers、sibling helpers、同じ enum/reason/status を扱う file、同じ test helper を使う test file を `rg` で確認する。
+1. **判断の配置**。新規・変更した分岐、分類、既定値、代替処理、実行条件、状態の項目を列挙する。どのパッケージ・ファイル・関数が方針、状態、保存、直列化、表示を決めるかを示す。呼び出し側の特例やファイルの移動だけで判断が分散したままになっていないか確かめる。
+2. **補助関数の責務**。新規・変更した関数ごとに扱う入力と処理の方針を挙げる。値の置き換えや代替処理を含め、データの返却、副作用、検証、表示、状態、設定、テストの入力作成など、意味が違う処理を同じ方針で扱っていないか確認する。混在する場合は、判断を持つ側で責務に合わせて分ける。
+3. **テスト構造**。最初に変更したテストと補助関数、その全利用先を列挙する。未変更のテストや別パッケージの利用先も含め、`test-boundary-refactor` の Final-B に従って各契約と反例を照合する。共通準備、代替実装、表形式のケース、検証用の関数が本体の判断を写したり別の契約を隠したりしていないか、整理後も同じ誤りを検出できるかを確かめる。
+4. **報告と状態**。変更した処理が扱う報告項目、状態、理由、分類について、定義元とすべての出力先を列挙する。件数、ラベル、空や欠測の扱いを、複製、画面表示、JSON など各出力の整形・直列化、保存、再読込、それぞれの利用側とテストまで照合する。
 
-### 1.5 Final-B scope expansion
+## 4. 検証と記録
 
-Final-B comprehensive mode では、リファクタリング scope を必要以上に怖がらない。
+整理の前後に同じ入力を通し、維持する結果が一致することを確認する。意図して変える結果は、旧不具合の検出と修正後の正常・失敗条件で確かめる。整理で回帰したら、動作を決める箇所で元の挙動を回復し、発見した入力で確かめる。以前からある問題は、成立条件・影響・今回の対応要否を分けて扱う。
 
-- 対象は current diff から到達できる owner graph と test owner graph。
-- package 全体の helper / policy / fixture が今回の diff と同じ責務を持つなら確認対象に含める。
-- 同じ default を決める箇所が二つある場合など、問題とその解消に必要な範囲を確認してから、呼び出し元やテストを含めて整理する。
-- 途中で shared contract、security boundary、state lifecycle、package split、test boundary が主目的になると分かった場合だけ、対応 Skill へ切り替えるか別工程に分ける。
-- unrelated cleanup はしない。current diff の責務と説明できない既存負債は残す。
+対象を絞った検査から始め、共有する挙動やテスト補助を変えたら影響する各パッケージのテストを実行し、案件の正規検査へ進む。対象を変更したら、必須の検査とレビューを取り直す。テストを弱めない。実行できなかった理由と未確認の影響を明示する。
 
-### 1.6 Patch accumulation incident gate
-
-同じ file / package に finding が集中した、または巨大 file に patch が蓄積した場合は、次を必ず確認する。
-
-- finding が出た関数が本当の owner か、症状箇所に判断を足していないか。
-- file / function に混在する責務を列挙できるか。
-- generic helper が semantic role の違う family / surface / state を同じ strategy で処理していないか。
-- file split、strategy extraction、builder/parser/formatter 分離、test split で次の finding を減らせるか。
-- package split が必要か。必要な export が増えすぎるなら file split に留める理由を書けるか。
-
-今回の差分が生んだ問題と、それを解消できる挙動不変の変更を特定したら `MUST` とする。
-
-### 2. Local patch smell scan
-
-直前 diff と周辺 owner で、次を確認する。
-
-- 次に同種変更が来たとき、同じ関数、helper、call site に `if` / fallback / `-c` / special case を足す構造か。
-- 判断ロジックの owner が file / function / module 単位で明確か。
-- source of truth が複数箇所に分かれていないか。
-- default / fallback / validation / serialization / execution policy / state transition が call site に漏れていないか。
-- fake / test contract が concrete implementation の都合を知っていないか。
-- test が public contract ではなく実装都合を固定していないか。
-- docs / generated / config / runtime の source of truth が分かれていないか。
-- helper / builder / fixture 名が責務を表しているか、曖昧な逃げ場になっていないか。
-- 新しい汎用 helper が semantic role の違う family をまとめていないか。
-- file を分けただけで policy owner が変わっていない、または wrong owner の private helper を別 file に逃がしただけではないか。
-- classifier / reason / status / placeholder 名が複数 file に重複していないか。
-- strategy 判断が call site、test helper、fake、status rendering に散っていないか。
-- test helper が production policy を写経して、同じバグを見逃す構造になっていないか。
-- table test が無関係な contract を同じ table に混ぜ、失敗時に壊れた責務が分からなくなっていないか。
-- generated/docs/config が source of truth から機械生成されたものなら、手修正や片側更新が残っていないか。
-
-### 2.5 Final-B audit gates
-
-Final-B comprehensive mode では、次の gate を必ず通す。
-
-#### Owner Relocation Gate
-
-- 追加した logic の owner package / file / function を列挙する。
-- 症状が出る caller ではなく、policy / state / serialization / rendering の source of truth に置かれているか確認する。
-- file split だけでは owner relocation と扱わない。同じ package 内 private helper でも責務が混ざるなら抽出・命名・test owner を再確認する。
-
-#### Helper Strategy Gate
-
-- 新規/変更 helper ごとに、処理する family と strategy を列挙する。
-- data-bearing / side-effect / validation / display / state / config / test fixture など意味が違う family を同じ strategy で扱っていないか確認する。
-- 同じ helper が次の変更でさらに `if` を足される構造なら、strategy object / dedicated builder / owner-specific helper に分ける。
-
-#### Test Structure Gate
-
-- 新規/更新 test file ごとに固定する public contract を書けるか確認する。
-- helper が setup / fixture / assertion / policy expectation を混ぜていないか確認する。
-- production logic の分類や計算を test helper に写経していないか確認する。
-- test boundary が大きく崩れている場合は `test-boundary-refactor` を併用する。
-
-#### Report / Status / Reason Gate
-
-- report field、status line、reason/classifier/status 名を追加・変更した場合、source of truth と formatting owner を確認する。
-- counts / labels / display / clone / empty check / serialization / tests が片側だけになっていないか見る。
-
-### 3. Refactor decision
-
-候補を `MUST` / `SHOULD` / `NO` に分類する。
-
-`MUST`:
-
-- wrong owner に局所パッチが入っている。
-- duplicate source of truth が増えた。
-- 同種変更で同じ場所に継ぎ足す構造が残る。
-- fake / test helper / fixture に concrete implementation policy が漏れている。
-- default / validation / serialization / execution policy が分散した。
-- 今回の review risk / sibling issue を閉じるには構造整理が必要。
-- 新規 helper / fallback / placeholder / wrapper が semantic role の違う family をまとめ、次の変更で分岐が増える構造になっている。
-- file split だけで owner が改善しておらず、policy owner が曖昧なまま。
-- test helper / fixture / table test が production policy を写経している。
-- report/status/reason/config/generated の source of truth が二重化している。
-- 変更した test の setup や fixture が実装の判断を複製し、回帰を検出できない。
-
-`SHOULD`:
-
-- 今やる価値はあるが、今回の correctness には直結しない。
-- 今回混ぜると別の contract change、別 Skill の主目的、または owner graph 外の整理になる。
-- 挙動不変を確認するための検証が別 task 規模で、現在の refactor pass では安全に閉じられない。
-- 既存負債として残すが、今回の owner / source of truth は説明できる。
-- `SHOULD` にする場合は、なぜ `MUST` ではないのかを説明する。
-
-`NO`:
-
-- owner が明確。
-- source of truth が一つ。
-- 変更先が自然な responsibility owner。
-- 次に同種変更が来ても同じ場所へ継ぎ足す構造ではない。
-- test が public contract を固定している。
-
-### 4. Refactor execution
-
-`MUST` のみ実施する。
-
-- 外部挙動を変えない。
-- 影響範囲が広がっても、current diff の owner graph / test owner graph 内で閉じられる `MUST` は実施する。
-- 判断ロジックを owner に寄せる。
-- 重複 policy / default / validation / serialization / execution config を集約する。
-- helper / builder / policy object へ意味のある名前をつける。
-- fake / test contract と concrete implementation policy を切り離す。
-- helper / strategy / classifier を分ける場合は、call site special case ではなく owner 側の意味ある API にする。
-- test code の構造整理が必要なら、`test-boundary-refactor` の workflow に従って helper / fixture / assertion boundary を整理する。
-- 既存テストの意味を弱めない。
-- 以前からの不具合は根拠を報告する。その修正も依頼され、直前の実装差分との因果が確認できた場合は `post-implementation-impact-recovery` の手順で検証する。
-- 広範囲の `SHOULD` は別タスクとして報告する。
-
-### 5. Verification
-
-- focused test を先に実行する。
-- 変更が shared behavior に触れる場合は package-level test を実行する。
-- test helper / fixture / fake を整理した場合は、影響する test owner package を実行する。
-- 変更が複数の経路に及ぶ場合は、対象リポジトリが定める CI・検証コマンドを使う。必要な検証を実行できなかった場合は、理由と未確認の挙動を報告する。
-
-## Final report
-
-確認した範囲に応じて次を報告する。
-
-- 対象にした直前 diff
-- Final-B comprehensive mode か通常 refactor pass か
-- 今回の差分と合わせて確認した呼び出し元やテスト
-- `MUST` / `SHOULD` / `NO` 判定
-- Final-B audit gates の結果
-- patch accumulation incident gate の結果
-- 実施した refactor
-- 今回の差分に関係する未解決の問題がある場合は、その箇所と影響
-- 明確にした owner / source of truth
-- 外部挙動を変えていない根拠
-- 残した `SHOULD` と、その理由
-- 実行した test / command
-- 残る risk
-
-## Style constraints
-
-- 日本語で報告する。
-- 短くても実行可能な手順にする。
-- `適切に`、`必要なら`、`十分に` だけで終わる完了条件を書かない。
-- strict-diff-review のような read-only review に寄せない。
-- review finding 修正 skill にしない。
-- 大きい総合 skill にしない。
-- 実装とリファクタリングを同じ skill に混ぜない。
+既存の仕事記録を使い、確認した差分・利用側・テスト、判断の所在と根拠、整理の要否と結果、挙動維持の証拠・検査コマンドの参照、残件と影響を短く日本語で報告する。指定された包括的な確認では範囲と4点の結果、所見が集中したり修正が蓄積したりした場合は分割や責務の見直し、見送った理由も示す。

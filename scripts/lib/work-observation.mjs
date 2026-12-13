@@ -1,4 +1,5 @@
-import { validId } from './work.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
 import { observationWorkKey, observeTeam } from './team-observation.mjs';
 
 const day = 86_400_000;
@@ -10,8 +11,11 @@ export function projectLedger(work) {
   if (work === null) return null;
   const { workId, start, attempts } = work;
   if (!validId(workId) || !Number.isSafeInteger(start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
-  return { workId, start, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
-    if (!validId(id) || !['parent', 'worker', 'explorer', 'harness-qa', 'harness-reviewer'].includes(role) ||
+  const reviewMode = reviewModeOf(work);
+  const roles = ledgerRoles(reviewMode);
+  const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
+  return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
+    if (!validId(id) || !roles.includes(role) ||
         (kind != null && !['initial', 'fix', 'infra-retry'].includes(kind)) ||
         !['running', 'completed', 'failed', 'stopped'].includes(state) ||
         !Number.isSafeInteger(started) || (ended != null && !Number.isSafeInteger(ended))) {
@@ -22,6 +26,21 @@ export function projectLedger(work) {
     if (typeof targetId === 'string' && /^[a-f0-9]{64}$/.test(targetId)) trial.targetId = targetId;
     return trial;
   }) };
+}
+
+// 旧版の投影だけでは方式の由来は分からない。親が同時点の元台帳を選び、保存列を再照合する。
+export function reprojectFourSource(saved, original) {
+  if (!record(saved) || Object.hasOwn(saved, 'reviewMode') || !record(original?.budget) ||
+      !Object.hasOwn(original, 'deadline') || reviewModeOf(original) !== 'four-source' ||
+      !Object.hasOwn(original, 'reviewMode')) throw new Error('missing original four-source ledger');
+  const projection = projectLedger(original);
+  const { reviewMode, ...previous } = projection;
+  // JSON 保存時に省略される未指定の試行列を許し、旧版が出力しない列は受け取らない。
+  if (!isDeepStrictEqual(projectLedger(saved), previous) ||
+      !isDeepStrictEqual(JSON.parse(JSON.stringify(saved)), JSON.parse(JSON.stringify(previous)))) {
+    throw new Error('conflicting previous projection');
+  }
+  return projection;
 }
 
 function scheduledPeriod({ kind, endDate, ...other }) {

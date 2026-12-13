@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { validId } from './work.mjs';
+import { reviewModeOf, sameReviewMode, validId } from './work.mjs';
 import { sha256 } from './target.mjs';
 import { observationWorkKey, usageInput, modelInput, normalizeRecord } from './team-observation.mjs';
 import { projectLedger } from './work-observation.mjs';
@@ -334,7 +334,7 @@ function project(job, evidence, withheld) {
   check(trials.size === ledger.attempts.length);
   if (evidence.previousLedger !== undefined) {
     const prior = projectLedger(evidence.previousLedger);
-    check(prior?.workId === workId && prior.start === ledger.start &&
+    check(prior?.workId === workId && prior.start === ledger.start && sameReviewMode(ledger, prior) &&
       new Set(prior.attempts.map(a => a.id)).size === prior.attempts.length &&
       prior.attempts.every(a => isDeepStrictEqual(a, trials.get(a.id))));
   }
@@ -451,7 +451,7 @@ function project(job, evidence, withheld) {
   // CLI と同じ構造・列挙値・試行窓の検証を投影の返却前に行う。計測は行わない。
   normalizeRecord({ project, work: ledger, measurement: result });
   const review = reviewObservation(work, bound, evidence.reviews ?? [], versions);
-  return { job: result, snapshot: { work, ...snapshot, review, issues: [...issues] } };
+  return { job: result, snapshot: { work, reviewMode: reviewModeOf(ledger), ...snapshot, review, issues: [...issues] } };
 }
 
 // 窓のない試行に帰属する原応答は、他の仕事を含めて別の写しだけを計上しない。
@@ -471,10 +471,16 @@ function holdCopies({ job, snapshot }, withheld) {
 
 // 仕事単位で窓が欠ければ、役別の時間と比較も期間全体で未確定にする。
 export function projectWorkBatch(batch, selected) {
-  const jobs = uniqueRecords(selected, ({ job }) => observationWorkKey(job.project, job.workId));
-  check(jobs.size > 0);
-  const withheld = new Set();
-  const projected = [...jobs.values()].map(({ job, checked }) => project(job, checked, withheld));
+  check(Array.isArray(selected) && selected.length > 0);
+  // 保存時に消える方式や試行もすべて検査する。保存内容・投影結果・保留する原観測が一致した写しだけをまとめる。
+  const entries = selected.map(source => {
+    const withheld = new Set();
+    const value = project(source.job, source.checked, withheld);
+    return { source, value, withheld: [...withheld].sort() };
+  });
+  const unique = [...uniqueRecords(entries, entry => entry.value.snapshot.work).values()];
+  const projected = unique.map(entry => entry.value);
+  const withheld = new Set(unique.flatMap(entry => entry.withheld));
   if (withheld.size) for (const entry of projected) holdCopies(entry, withheld);
   const input = { ...batch, jobs: projected.map(p => p.job) };
   const snapshots = projected.map(p => p.snapshot);

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { sha256 } from './target.mjs';
+import { reviewModeOf, sameReviewMode } from './work.mjs';
 
 const sources = ['harness-qa', 'harness-reviewer', 'local-review', 'cloud-review'];
 const actions = ['fix', 'refute', 'defer', 'accept', 'duplicate'];
@@ -30,8 +31,33 @@ function legacy(record, summary, targetId) {
   return { format: 'legacy', target: sha256(JSON.stringify([targetId])), latest: null, carried: null, observed };
 }
 
+const savedInput = record => record?.input ?? record;
+const savedSummary = record => (record?.result ?? record?.decision ?? record)?.findingSummary;
+
+// 部分取得した仕事 ID だけの参照には台帳の情報がない。方式の欄を削った元台帳は参照と区別する。
+function refersToWork(ledger, work) {
+  if (work == null) return true;
+  if (work.workId !== ledger.workId) return false;
+  const idOnly = Object.hasOwn(work, 'workId') && Object.getOwnPropertyNames(work).length === 1;
+  return idOnly ? reviewModeOf(work) !== null : sameReviewMode(ledger, work);
+}
+
+function checkReviewModes(ledger, records) {
+  // 未対応の方式を4経路の内訳として集計しない。
+  const mode = reviewModeOf(ledger);
+  check(Array.isArray(records) && (mode === 'four-source' || mode === 'two-source' && records.length === 0));
+  for (const record of records) {
+    const input = savedInput(record);
+    const summary = savedSummary(record);
+    check((record?.workId == null || record.workId === ledger.workId) &&
+      (input?.workId == null || input.workId === ledger.workId) && refersToWork(ledger, input?.work));
+    if (summary != null && Object.hasOwn(summary, 'reviewMode')) check(sameReviewMode(ledger, summary));
+  }
+}
+
 // 親が保存した finish の写しを検査順で渡す。採否を再判定せず、原文の同じ位置を一度だけ数える。
 export function reviewObservation(work, ledger, records, versions = []) {
+  checkReviewModes(ledger, records);
   const { workId } = ledger;
   const attempts = new Map(ledger.attempts.map(a => [a.id, a]));
   const history = new Map();
@@ -56,10 +82,8 @@ export function reviewObservation(work, ledger, records, versions = []) {
     return previous;
   }
   for (const record of records) {
-    const input = record?.input ?? record;
-    const summary = (record?.result ?? record?.decision ?? record)?.findingSummary;
-    check((record?.workId == null || record.workId === workId) &&
-      (input?.work == null || input.work.workId === workId) && (input?.workId == null || input.workId === workId));
+    const input = savedInput(record);
+    const summary = savedSummary(record);
     const tests = input?.tests ?? [];
     const explicit = input?.targetId ?? record?.targetId;
     const local = record?.localFindingCount != null || record?.localDecisions != null;

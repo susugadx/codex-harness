@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { retrospective, validId } from './work.mjs';
+import { ledgerRoles, retrospective, reviewModeOf, validId } from './work.mjs';
 import { measureUsage, prepareUsage } from './usage-measurement.mjs';
 
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -22,7 +22,6 @@ export function observationWorkKey(project, workId) {
   if (!digest(project) || !validId(workId)) throw new Error('invalid work identity');
   return hash(project, workId);
 }
-const roles = ['parent', 'worker', 'explorer', 'harness-qa', 'harness-reviewer'];
 const externalRoles = ['local-review', 'cloud-review', 'ci'];
 const classes = ['bounded', 'specified', 'shared-contract', 'unknown-cause'];
 const arms = ['A', 'B', 'B63', 'C'];
@@ -165,6 +164,8 @@ export function normalizeRecord(record) {
   if (metaById.size !== extras.length || extras.some(meta => !ledgerIds.has(meta.id))) {
     throw new Error('unmatched measurement trial');
   }
+  const reviewMode = reviewModeOf(work);
+  const roles = ledgerRoles(reviewMode);
   const runs = work.attempts.map(attempt => {
     if (!roles.includes(attempt?.role)) throw new Error('invalid ledger role');
     return run(attempt, metaById.get(attempt.id));
@@ -192,7 +193,7 @@ export function normalizeRecord(record) {
     throw new Error('invalid work timing or acceptance');
   }
   return {
-    key, start: work.start,
+    key, start: work.start, reviewMode, modeRecorded: Object.hasOwn(work, 'reviewMode'),
     category: classification(measurement.category, ['product', 'harness']),
     difficulty: classification(measurement.difficulty, classes),
     acceptedAt, acceptedTarget: acceptedAt === null ? null : measurement.acceptedTarget,
@@ -231,7 +232,7 @@ function phaseTimes(trial, period) {
   return { activeMs: inWindow ? trial.activeMs : null, waitingMs: inWindow ? trial.waitingMs : null, phaseCoverageComplete };
 }
 
-function stageTotals(entries, period, inventoryComplete) {
+function stageTotals(entries, period, inventoryComplete, roles) {
   return Object.fromEntries([...roles, ...externalRoles].map(role => {
     const phase = entries.filter(entry => entry.role === role);
     const trials = phase.filter(trial => inPeriod(trial, period));
@@ -374,6 +375,7 @@ function compareCohort(works, plan, inventoryComplete, reusedMatches) {
   }
   const pairs = [];
   let conditionsUnconfirmed = 0;
+  let unmatchedPairs = 0;
   let settingsMismatch = 0;
   for (const group of groups.values()) {
     const prior = group.find(work => work.arm === base);
@@ -386,20 +388,23 @@ function compareCohort(works, plan, inventoryComplete, reusedMatches) {
     const needsAstra = candidate === 'B63' || prior.difficulty === 'unknown-cause';
     const a = verifiedConditions(prior, needsAstra);
     const b = verifiedConditions(next, needsAstra);
-    if (!a || !b) {
-      conditionsUnconfirmed++;
-      continue;
-    }
-    if (!isDeepStrictEqual(a, b) ||
+    // 方式不一致は速度などの実測が欠けても分かる。両方に該当する対も一度だけ除く。
+    const incomplete = !a || !b;
+    const mismatch = prior.reviewMode !== next.reviewMode || (!incomplete && (!isDeepStrictEqual(a, b) ||
         !isDeepStrictEqual(comparisonSettings(prior.usageRuns), comparisonSettings(next.usageRuns)) ||
-        observedSettingsDiffer(prior, next)) settingsMismatch++;
+        observedSettingsDiffer(prior, next)));
+    if (incomplete) conditionsUnconfirmed++;
+    if (mismatch) settingsMismatch++;
+    if (incomplete || mismatch) unmatchedPairs++;
   }
   const tokenValue = (work, model) => work.lifetime.byModel[model]?.total?.total ?? null;
   const tokenModels = [...new Set(pairs.flat().flatMap(work => Object.keys(work.lifetime.byModel)))]
     .filter(model => model !== 'non-ai-ci').sort();
+  // 組の中で方式が揃っていても、異なる検査条件の組を合わせて最低組数を満たさない。
+  const modes = new Set(works.map(work => work.reviewMode));
   const coverageReason = !inventoryComplete || unmatched > 0 || conditionsUnconfirmed > 0 || pairs.length < minPairs
-    ? 'insufficient-matched-coverage' : settingsMismatch > 0 ? 'different-metered-settings' : null;
-  const unmatchedPairs = settingsMismatch + conditionsUnconfirmed;
+    ? 'insufficient-matched-coverage' : settingsMismatch > 0 ? 'different-metered-settings'
+      : modes.size > 1 ? 'different-review-modes' : null;
   const isComparable = coverageReason === null;
   const completeUsage = pairs.every(pair => pair.every(work => work.lifetime.total !== null));
   const compareValues = (left, right, roleReason) => {
@@ -580,18 +585,18 @@ function operationalTrends(reports, inventoryComplete) {
     const { category, difficulty, outcome } = report.work;
     // 同じ仕事の受入後の追加対応は期間負担にだけ残す。
     if (report.priorAccepted) continue;
-    const key = [category ?? 'unknown', difficulty ?? 'unknown'].join('/');
+    const key = [category ?? 'unknown', difficulty ?? 'unknown', report.work.reviewMode].join('/');
     if (!groups.has(key)) groups.set(key, { outcomes: {}, accepted: [] });
     const group = groups.get(key);
     group.outcomes[outcome] = (group.outcomes[outcome] ?? 0) + 1;
     if (report.accepted) group.accepted.push(report);
   }
   const cohorts = [...groups.keys()].sort().map(key => {
-    const [category, difficulty] = key.split('/');
+    const [category, difficulty, reviewMode] = key.split('/');
     const { outcomes, accepted } = groups.get(key);
     const parents = Map.groupBy(accepted, parentTrendKey);
     return {
-      category, difficulty, outcomes, ...acceptedMetrics(accepted),
+      category, difficulty, reviewMode, outcomes, ...acceptedMetrics(accepted),
       byParent: Object.fromEntries([...parents.keys()].sort().map(setting => {
         const members = parents.get(setting);
         return [setting, { ...acceptedMetrics(members), workKeys: members.map(r => r.work.key).sort() }];
@@ -697,11 +702,11 @@ export function observeTeam(input) {
     return {
       view: {
         key: work.key, accepted: accepted && targetConfirmed, acceptedAt: work.acceptedAt, category: work.category, outcome,
-        difficulty: work.difficulty, arm: work.arm,
+        difficulty: work.difficulty, arm: work.arm, reviewMode: work.reviewMode,
         usage: usageTotals(windowRuns, windowRows, workInventoryComplete),
         elapsedInPeriodMs: !timeUnconfirmed && timeBounds.end >= timeBounds.start ? timeBounds.end - timeBounds.start : null,
         elapsedThroughAcceptanceMs: accepted && targetConfirmed ? work.acceptedAt - work.start : null,
-        stages: stageTotals(runs, period, workInventoryComplete), trials,
+        stages: stageTotals(runs, period, workInventoryComplete, ledgerRoles(work.reviewMode)), trials,
         evidence: {
           interventions: work.interventions, transcriptions: work.transcriptions,
           requiredChecks: work.requiredChecks, followupMs: work.qualityFollowupMs,
@@ -719,6 +724,10 @@ export function observeTeam(input) {
     };
   });
   const visibleReports = workReports.filter(report => report.periodRelevant);
+  // 旧入力だけなら期間に該当する仕事がなくても既存の集計欄を維持する。
+  const includeChecks = works.every(work => work.reviewMode === 'four-source') ||
+    visibleReports.some(r => r.work.reviewMode === 'four-source');
+  const periodRoles = ledgerRoles(includeChecks ? 'four-source' : 'two-source');
   const windowRuns = all.filter(run => inPeriod(run, period));
   const windowRows = window.filter((_, index) => inPeriod(all[index], period));
   const comparisonWorks = workReports.filter(report => report.work.start < period.end && !report.priorAccepted);
@@ -753,7 +762,7 @@ export function observeTeam(input) {
   return {
     schemaVersion: 1, key, scope: hash(scopeId), period: { start: period.start, end: period.end }, groups,
     usage: usageTotals(windowRuns, windowRows, inventoryComplete),
-    stages: stageTotals(all, period, inventoryComplete),
+    stages: stageTotals(all, period, inventoryComplete, periodRoles),
     works: visibleReports.map(report => ({ ...report.view, acceptedLifetimeUsage: report.claimedInPeriod ? report.lifetime : null })),
     trends: operationalTrends(visibleReports, inventoryComplete),
     comparison: compared, candidate: candidates[0] ? { ...candidates[0],

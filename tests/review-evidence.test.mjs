@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
+import { completedRole, externalReviews } from './helpers/review-input.mjs';
 
 const ready = '技術完了・受け入れ待ち';
 const blocked = '未完了・判断待ち';
@@ -10,33 +11,19 @@ const head = 'a'.repeat(40);
 const oldHead = 'b'.repeat(40);
 
 function addRole(input, role, attemptId, task) {
-  const { work, targetId } = input;
-  reserve(work, { id: attemptId, role, agent: attemptId, targetId, task }, 1);
-  settle(work, attemptId, 'completed', 2);
-  const reply = {
-    workId: work.workId, targetId, attemptId, agent: attemptId, role, rawRef: 'raw-' + attemptId,
-    verified: true, readOk: true, incomplete: false, count: 0, findings: []
-  };
+  const reply = completedRole(input, role, attemptId, 'raw-' + attemptId, task);
   input.roles.push(reply);
   return reply;
 }
 
 function fixture(targetId = sha256('current'), prHead = head) {
-  const work = newWork('finish-d', {}, 0);
-  const external = { workId: work.workId, targetId, verified: true, readOk: true, complete: true, count: 0 };
+  const work = newWork('finish-d', { reviewMode: 'four-source' }, 0);
   const input = {
     work, targetId, roles: [], requiredTests: ['daily'],
     tests: [{ source: 'process', name: 'daily', targetId, exit: 0, count: 1 }],
-    reviews: {
-      head: prHead,
-      mapping: { targetId, head: prHead, evidence: 'target-to-head' },
-      local: {
-        ...external, rawRef: 'raw-local-' + targetId, findings: [], model: 'gpt-6.2-sol', effort: 'high', fullInput: true, exit: 0
-      },
-      cloud: { ...external, rawRef: 'raw-cloud-' + prHead, findings: [], head: prHead, thorough: true, settingRef: 'settings' },
-      ci: { head: prHead, passed: true, evidence: 'required-ci' },
-      previous: []
-    },
+    reviews: externalReviews({ workId: work.workId, targetId, head: prHead,
+      localRef: 'raw-local-' + targetId, cloudRef: 'raw-cloud-' + prHead,
+      mappingEvidence: 'target-to-head', ciEvidence: 'required-ci' }),
     findingDispositions: []
   };
   addRole(input, 'harness-qa', 'qa');

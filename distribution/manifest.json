@@ -601,7 +601,8 @@
       "id": "strict-diff-review",
       "origin": "harnessRelease",
       "files": [
-        "SKILL.md"
+        "SKILL.md",
+        "references/execution-and-output.md"
       ],
       "sourceRoot": "skills/strict-diff-review"
     },

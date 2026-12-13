@@ -38,6 +38,19 @@ export function reviewModeOf(work) {
   return valid ? mode : null;
 }
 
+// 適用する方式が同じでも、記録のない旧台帳を明示の4経路に書き換えない。
+export function sameReviewMode(left, right) {
+  return ledgerRecord(left) && ledgerRecord(right) &&
+    reviewModeOf(left) !== null && reviewModeOf(right) !== null && storedMode(left) === storedMode(right);
+}
+
+// 呼び出し側が一覧を変更しても台帳の予約・検査条件には影響させない。
+export function ledgerRoles(mode) {
+  if (mode === 'two-source') return [...contributors];
+  if (mode === 'four-source') return [...contributors, ...checks];
+  throw new Error('invalid review mode');
+}
+
 export function newWork(workId, options = {}, now = Date.now()) {
   if (!validId(workId)) throw new Error('invalid work ID');
   const reviewMode = reviewModeOf(options ?? {});
@@ -133,12 +146,13 @@ export function reserve(work, {
 }, now = Date.now()) {
   const { attempts, budget, deadline } = work;
   const mode = reviewModeOf(work);
-  if (!mode || (mode === 'two-source' && (!contributors.includes(role) || !contributorsOnly(attempts))))
+  const validRole = mode && ledgerRoles(mode).includes(role);
+  if (!mode || (mode === 'two-source' && (!validRole || !contributorsOnly(attempts))))
     throw new Error('invalid role for review mode');
   if (!Number.isSafeInteger(now) || now < work.start || (deadline !== null && now >= deadline)) throw new Error('deadline reached');
   if (!validId(id) || attempts.some(a => a.id === id)) throw new Error('attempt already used or invalid');
   if (!validId(agent) || !validId(task) || !validId(checkout) ||
-      ![...contributors,...checks].includes(role) || !['initial','fix','infra-retry'].includes(kind))
+      !validRole || !['initial','fix','infra-retry'].includes(kind))
     throw new Error('unknown role or attempt');
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && !digest(targetId)) throw new Error('review target required');

@@ -5,7 +5,7 @@ export function externalReviews({ workId, targetId, head, localRef, cloudRef, ma
   const report = { workId, targetId, verified: true, readOk: true, complete: true, count: 0 };
   return {
     head, mapping: { targetId, head, evidence: mappingEvidence },
-    local: { ...report, rawRef: localRef, findings: [], model: 'gpt-6.2-sol', effort: 'high', fullInput: true, exit: 0 },
+    local: { ...report, rawRef: localRef, findings: [], model: 'gpt-6.2-sol', effort: 'low', fullInput: true, exit: 0 },
     cloud: { ...report, rawRef: cloudRef, findings: [], head, thorough: true, settingRef: 'settings' },
     ci: { head, passed: true, evidence: ciEvidence },
     previous: []

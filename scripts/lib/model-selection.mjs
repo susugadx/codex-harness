@@ -1,4 +1,4 @@
-import { validId } from './work.mjs';
+import { validId } from './work-trials.mjs';
 
 const sol = 'gpt-6.2-sol';
 const newerAstra = 'gpt-6.3-astra';
@@ -46,9 +46,8 @@ export function agentRecommendation({ role, difficulty, environment, probe, pare
     }
     return selection;
   }
-  if (['harness-qa', 'harness-reviewer', 'local-review'].includes(role)) {
-    return { model: sol, effort: 'high' };
-  }
+  if (role === 'local-review') return { model: sol, effort: 'low' };
+  if (['harness-qa', 'harness-reviewer'].includes(role)) return { model: sol, effort: 'high' };
   if (!astraRoles.includes(role)) throw new Error('invalid agent role');
   if (!Object.hasOwn(routineModels, difficulty) && difficulty !== 'hard') throw new Error('invalid task difficulty');
   if (direct === true) return { model: null, reason: 'parent-direct' };

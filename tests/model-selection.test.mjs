@@ -60,13 +60,15 @@ test('親の選択を維持し、子の確認状態や推奨で補完しない',
   }
 });
 
-test('難題も親が直接担当でき、独立検査は Sol high を維持する', () => {
+test('難題も親が直接担当でき、ローカルレビューだけを Sol 6.2 Low に固定する', () => {
   assert.throws(() => agentRecommendation({ ...hard, difficulty: 'unknown', direct: true }), /invalid task difficulty/);
   for (const role of ['worker', 'explorer']) {
     assert.deepEqual(agentRecommendation({ ...hard, role, direct: true }),
       { model: null, reason: 'parent-direct' });
   }
-  for (const role of ['harness-qa', 'harness-reviewer', 'local-review']) {
+  assert.deepEqual(agentRecommendation({ role: 'local-review', probe, direct: true }),
+    { model: 'gpt-6.2-sol', effort: 'low' });
+  for (const role of ['harness-qa', 'harness-reviewer']) {
     assert.deepEqual(agentRecommendation({ role, probe, direct: true }), { model: 'gpt-6.2-sol', effort: 'high' });
   }
 });

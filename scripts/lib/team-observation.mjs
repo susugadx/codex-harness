@@ -33,7 +33,23 @@ const nonAiCi = trial => trial.role === 'ci' && trial.ended !== null &&
   trial.usage.mode === 'events' && trial.usage.rows?.length === 0 &&
   measureUsage([trial], null)[0].total?.total === 0;
 const outcomes = ['accepted', 'acceptance-unconfirmed', 'failed', 'stopped', 'unaccepted', 'unknown'];
-const solChecks = ['harness-qa', 'harness-reviewer', 'local-review'];
+// 比較条件には当時の実測を使う。ローカル以外の独立検査は従来どおり High。
+function validCheckSetting(run) {
+  if (run.role === 'local-review') return run.model === 'gpt-6.2-sol' && ['high', 'low'].includes(run.effort);
+  if (run.role === 'harness-qa' || run.role === 'harness-reviewer') {
+    return run.model === 'gpt-6.2-sol' && run.effort === 'high';
+  }
+  return true;
+}
+
+// 強度と根拠を同じ試行集合から一度だけ求める。期間外の時間や利用量は含めない。
+function localReviewEvidence(workKey, runs, inventoryComplete) {
+  const trials = runs.filter(run => run.role === 'local-review')
+    .map(({ id, model, effort }) => ({ key: hash(workKey, id), model, effort }));
+  const efforts = new Set(trials.map(trial => trial.effort));
+  const effort = !inventoryComplete ? 'unknown' : efforts.size > 1 ? 'mixed' : trials[0]?.effort ?? 'unknown';
+  return { inventoryComplete, effort, trials };
+}
 
 function sum(values) {
   if (!values.length || values.some(value => value === null)) return null;
@@ -336,8 +352,7 @@ function verifiedConditions(work, needsAstra) {
       !parents.every(run => run.model === parentModel && run.effort === parentEffort) ||
       (needsAstra && !work.usageRuns.some(run => astra.includes(run))) ||
       !astra.every(run => run.model === astraModel && run.effort === 'high') ||
-      ai.some(run => !run.model || !run.effort || !run.speed ||
-        (solChecks.includes(run.role) && (run.model !== 'gpt-6.2-sol' || run.effort !== 'high')))) return null;
+      ai.some(run => !run.model || !run.effort || !run.speed || !validCheckSetting(run))) return null;
   return comparisonSettings(ai);
 }
 
@@ -360,6 +375,14 @@ function observedSettingsDiffer(prior, next) {
     knownNext.some(setting => !possiblePrior.has(setting));
 }
 
+// 速度や別の試行が欠けても実測済みの強度差は分かる。試行なしは一覧の確認が必要。
+function localSettingsDiffer(left, right) {
+  const trials = [...left.trials, ...right.trials];
+  const known = new Set(trials.map(trial => trial.effort).filter(effort => effort !== null));
+  return known.size > 1 || (trials.length > 0 &&
+    [left, right].some(side => side.inventoryComplete && side.trials.length === 0));
+}
+
 function compareCohort(works, plan, inventoryComplete, reusedMatches) {
   const { base, candidate, minPairs, followupMs } = plan;
   const groups = new Map();
@@ -377,6 +400,7 @@ function compareCohort(works, plan, inventoryComplete, reusedMatches) {
   let conditionsUnconfirmed = 0;
   let unmatchedPairs = 0;
   let settingsMismatch = 0;
+  const localEfforts = new Set();
   for (const group of groups.values()) {
     const prior = group.find(work => work.arm === base);
     const next = group.find(work => work.arm === candidate);
@@ -388,14 +412,16 @@ function compareCohort(works, plan, inventoryComplete, reusedMatches) {
     const needsAstra = candidate === 'B63' || prior.difficulty === 'unknown-cause';
     const a = verifiedConditions(prior, needsAstra);
     const b = verifiedConditions(next, needsAstra);
-    // 方式不一致は速度などの実測が欠けても分かる。両方に該当する対も一度だけ除く。
+    // 欠測と既知の違いを別々に記録し、両方に該当する対も一度だけ除く。
     const incomplete = !a || !b;
-    const mismatch = prior.reviewMode !== next.reviewMode || (!incomplete && (!isDeepStrictEqual(a, b) ||
+    const mismatch = prior.reviewMode !== next.reviewMode || localSettingsDiffer(prior.localReview, next.localReview) ||
+      (!incomplete && (!isDeepStrictEqual(a, b) ||
         !isDeepStrictEqual(comparisonSettings(prior.usageRuns), comparisonSettings(next.usageRuns)) ||
         observedSettingsDiffer(prior, next)));
     if (incomplete) conditionsUnconfirmed++;
     if (mismatch) settingsMismatch++;
     if (incomplete || mismatch) unmatchedPairs++;
+    else localEfforts.add(prior.localReview.effort); // ローカル試行のない旧実験も一つの条件として扱う。
   }
   const tokenValue = (work, model) => work.lifetime.byModel[model]?.total?.total ?? null;
   const tokenModels = [...new Set(pairs.flat().flatMap(work => Object.keys(work.lifetime.byModel)))]
@@ -403,7 +429,7 @@ function compareCohort(works, plan, inventoryComplete, reusedMatches) {
   // 組の中で方式が揃っていても、異なる検査条件の組を合わせて最低組数を満たさない。
   const modes = new Set(works.map(work => work.reviewMode));
   const coverageReason = !inventoryComplete || unmatched > 0 || conditionsUnconfirmed > 0 || pairs.length < minPairs
-    ? 'insufficient-matched-coverage' : settingsMismatch > 0 ? 'different-metered-settings'
+    ? 'insufficient-matched-coverage' : (settingsMismatch > 0 || localEfforts.size > 1) ? 'different-metered-settings'
       : modes.size > 1 ? 'different-review-modes' : null;
   const isComparable = coverageReason === null;
   const completeUsage = pairs.every(pair => pair.every(work => work.lifetime.total !== null));
@@ -585,18 +611,19 @@ function operationalTrends(reports, inventoryComplete) {
     const { category, difficulty, outcome } = report.work;
     // 同じ仕事の受入後の追加対応は期間負担にだけ残す。
     if (report.priorAccepted) continue;
-    const key = [category ?? 'unknown', difficulty ?? 'unknown', report.work.reviewMode].join('/');
+    const { effort } = report.work.localReview;
+    const key = [category ?? 'unknown', difficulty ?? 'unknown', report.work.reviewMode, effort].join('/');
     if (!groups.has(key)) groups.set(key, { outcomes: {}, accepted: [] });
     const group = groups.get(key);
     group.outcomes[outcome] = (group.outcomes[outcome] ?? 0) + 1;
     if (report.accepted) group.accepted.push(report);
   }
   const cohorts = [...groups.keys()].sort().map(key => {
-    const [category, difficulty, reviewMode] = key.split('/');
+    const [category, difficulty, reviewMode, localReviewEffort] = key.split('/');
     const { outcomes, accepted } = groups.get(key);
     const parents = Map.groupBy(accepted, parentTrendKey);
     return {
-      category, difficulty, reviewMode, outcomes, ...acceptedMetrics(accepted),
+      category, difficulty, reviewMode, localReviewEffort, outcomes, ...acceptedMetrics(accepted),
       byParent: Object.fromEntries([...parents.keys()].sort().map(setting => {
         const members = parents.get(setting);
         return [setting, { ...acceptedMetrics(members), workKeys: members.map(r => r.work.key).sort() }];
@@ -655,9 +682,10 @@ export function observeTeam(input) {
     offset += runs.length;
     const lifetimeRows = lifetime.slice(workOffset, offset);
     const acceptance = periodAcceptance(work, period);
-    const accepted = acceptance.inWindow;
+    const { inWindow: claimedInPeriod, confirmed: targetConfirmed, outcome } = acceptance;
+    const accepted = claimedInPeriod && targetConfirmed;
     const endedAtPeriodStart = runs.some(trial => trial.ended === period.start);
-    const periodRelevant = accepted || acceptance.statusInWindow || windowRuns.length > 0 || endedAtPeriodStart ||
+    const periodRelevant = claimedInPeriod || acceptance.statusInWindow || windowRuns.length > 0 || endedAtPeriodStart ||
       (work.start >= period.start && work.start < period.end);
     const timeBounds = { start: period.end, end: period.start };
     const include = (start, end) => {
@@ -672,7 +700,7 @@ export function observeTeam(input) {
     }
     if (endedAtPeriodStart) include(period.start, period.start);
     if (work.start >= period.start && work.start < period.end) include(work.start, work.start);
-    if (accepted && acceptance.confirmed) include(work.acceptedAt, work.acceptedAt);
+    if (accepted) include(work.acceptedAt, work.acceptedAt);
     const trials = windowRuns.map((run, index) => ({
       key: hash(work.key, run.id), parent: run.parent === null ? null : hash(work.key, run.parent),
       role: run.role, state: run.state, kind: run.kind, target: run.targetId === null ? null : hash(run.targetId),
@@ -683,7 +711,7 @@ export function observeTeam(input) {
       usage: windowRows[index],
     }));
     const acceptedRuns = [], acceptedRows = [], conditionRuns = [], nonzeroUsageRuns = [];
-    if (accepted) runs.forEach((trial, index) => {
+    if (claimedInPeriod) runs.forEach((trial, index) => {
       const beforeAcceptance = trial.started < work.acceptedAt;
       const measuredTrial = lifetimeRows[index];
       if (!beforeAcceptance && trial.ended !== work.acceptedAt) return;
@@ -695,18 +723,21 @@ export function observeTeam(input) {
         if (positiveRunIndices.has(workOffset + index)) nonzeroUsageRuns.push(trial);
       }
     });
-    const { confirmed: targetConfirmed, outcome } = acceptance;
     const acceptedUsage = usageTotals(acceptedRuns, acceptedRows, work.complete && targetConfirmed);
     if (!targetConfirmed) acceptedUsage.reasons.push('acceptance-target-unconfirmed');
     const workInventoryComplete = inventoryComplete || work.complete;
+    // 受入までの試行には仕事全体の確認が必要。期間の活動には期首の終端も含める。
+    const localReview = accepted
+      ? localReviewEvidence(work.key, conditionRuns, work.complete)
+      : localReviewEvidence(work.key, runs.filter(t => inPeriod(t, period) || t.ended === period.start), workInventoryComplete);
     return {
       view: {
-        key: work.key, accepted: accepted && targetConfirmed, acceptedAt: work.acceptedAt, category: work.category, outcome,
+        key: work.key, accepted, acceptedAt: work.acceptedAt, category: work.category, outcome,
         difficulty: work.difficulty, arm: work.arm, reviewMode: work.reviewMode,
         usage: usageTotals(windowRuns, windowRows, workInventoryComplete),
         elapsedInPeriodMs: !timeUnconfirmed && timeBounds.end >= timeBounds.start ? timeBounds.end - timeBounds.start : null,
-        elapsedThroughAcceptanceMs: accepted && targetConfirmed ? work.acceptedAt - work.start : null,
-        stages: stageTotals(runs, period, workInventoryComplete, ledgerRoles(work.reviewMode)), trials,
+        elapsedThroughAcceptanceMs: accepted ? work.acceptedAt - work.start : null,
+        stages: stageTotals(runs, period, workInventoryComplete, ledgerRoles(work.reviewMode)), trials, localReview,
         evidence: {
           interventions: work.interventions, transcriptions: work.transcriptions,
           requiredChecks: work.requiredChecks, followupMs: work.qualityFollowupMs,
@@ -715,8 +746,8 @@ export function observeTeam(input) {
           unresolvedMajor: work.unresolvedMajor,
         },
       },
-      accepted: accepted && targetConfirmed, claimedInPeriod: accepted, priorAccepted: acceptance.prior, periodRelevant,
-      work: { ...work, outcome },
+      accepted, claimedInPeriod, priorAccepted: acceptance.prior, periodRelevant,
+      work: { ...work, outcome, localReview },
       lifetime: { ...acceptedUsage, targetConfirmed }, conditionRuns, usageRuns: acceptedRuns,
       nonzeroUsageRuns,
       possibleUsageRuns: acceptedRuns.filter((_, index) => acceptedRows[index].total?.total !== 0),

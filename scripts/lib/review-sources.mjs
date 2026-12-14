@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
+import { agentRecommendation } from './model-selection.mjs';
 import { checks, digest, validId, validStart } from './work-trials.mjs';
 
+const localReview = agentRecommendation({ role: 'local-review' });
 const externalChecks = ['local-review', 'cloud-review'];
 export const hasText = value => typeof value === 'string' && value.trim().length > 0;
 const sources = Object.freeze([...checks, ...externalChecks]);
@@ -70,7 +72,8 @@ function attributableReview(name, report, workId) {
 function completeExternal(name, report) {
   if (report.complete !== true) return false;
   return name === 'local-review'
-    ? report.model === 'gpt-6.2-sol' && report.effort === 'high' && report.fullInput === true && report.exit === 0
+    ? report.model === localReview.model && report.effort === localReview.effort &&
+      report.fullInput === true && report.exit === 0
     : report.thorough === true && hasText(report.settingRef);
 }
 

@@ -15,9 +15,10 @@ Windows で正式配布後は、新しいチャットで「CSV の空行を除�
 | 入出力・互換性・設計が明確な機能やバグの修正、画面操作・確認 | gpt-6.1-terra | high |
 | 広い依存や深い理解を要する実装・調査、通常の設計判断 | gpt-6.2-sol | high |
 | 複雑な設計、原因不明、正常系と拒否系の両立、証拠で解消しない対立 | gpt-6.3-astra（実行先で照合済み）／ gpt-6.2-astra | high |
-| 別々の QA・独立レビュー、読み取り専用ローカル Codex Review | gpt-6.2-sol | high |
+| 別々の QA・独立レビュー | gpt-6.2-sol | high |
+| 読み取り専用ローカル Codex Review | gpt-6.2-sol | low |
 
-委任する場合の例として、原因が判明した CSV の空行処理と回帰試験は Luna、既存の仕様に沿う CLI オプション追加と互換試験は Terra に任せる。複数の利用側を追って入力契約を決めるなら Sol を選ぶ。正常な読取と権限撤回を両立できない場合は、最初から Astra に反例の調査を依頼できる。採用した原因群は親が直接修正するか、委任先へまとめて返す。実装・調査の強度は表の標準値を使い、変更理由を仕事記録に残す。QA・独立レビュー・ローカルレビューは Sol High 固定。担当モデルを理由に検査を減らしたり、Astra のレビューを一律に追加したりしない。
+委任する場合の例として、原因が判明した CSV の空行処理と回帰試験は Luna、既存の仕様に沿う CLI オプション追加と互換試験は Terra に任せる。複数の利用側を追って入力契約を決めるなら Sol を選ぶ。正常な読取と権限撤回を両立できない場合は、最初から Astra に反例の調査を依頼できる。採用した原因群は親が直接修正するか、委任先へまとめて返す。実装・調査の強度は表の標準値を使い、変更理由を仕事記録に残す。QA・独立レビューは Sol High、ローカル Codex Review は Sol 6.2 Low に固定する。担当モデルを理由に検査を減らしたり、Astra のレビューを一律に追加したりしない。
 
 ### 担当の起動と照合
 
@@ -68,11 +69,11 @@ git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-rename
 置換参照や外部変換などの影響がなく、同一の全差分を取得できる場合に限り次の自動取得例を使える。初回で HEAD が基準そのものなら `--uncommitted`、クリーンな最終 HEAD なら `--base` を使う。差分を分けて検査した場合も相互の影響を確認し、最終的に基準からの全差分を再確認する。
 
 ```powershell
-codex exec --sandbox read-only review -m gpt-6.2-sol -c 'review_model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' --uncommitted
-codex exec --sandbox read-only review -m gpt-6.2-sol -c 'review_model="gpt-6.2-sol"' -c 'model_reasoning_effort="high"' --base $baseSha
+codex exec --sandbox read-only review -m gpt-6.2-sol -c 'review_model="gpt-6.2-sol"' -c 'model_reasoning_effort="low"' --uncommitted
+codex exec --sandbox read-only review -m gpt-6.2-sol -c 'review_model="gpt-6.2-sol"' -c 'model_reasoning_effort="low"' --base $baseSha
 ```
 
-置換参照がある場合や同一の全差分を自動取得できるか不明な場合は、同じ設定で `--uncommitted` または `--base $baseSha` を `-` に替え、標準入力にレビュー依頼、基準・対象、上記の Git コマンドで取得した全差分、新規ファイルの内容、直接の利用側、検査結果を渡す。送信対象を承認範囲に限り、機密を除外し、欠落・切り詰めがあれば保留する。終了値だけで判定せず、実行記録のモデル・推論量、対象と最終所見を確認する。
+置換参照がある場合や同一の全差分を自動取得できるか不明な場合は、同じ設定で `--uncommitted` または `--base $baseSha` を `-` に替え、標準入力にレビュー依頼、基準・対象、上記の Git コマンドで取得した全差分、新規ファイルの内容、直接の利用側、検査結果を渡す。送信対象を承認範囲に限り、機密を除外し、欠落・切り詰めがあれば保留する。どの起動方法でも、対応する保存ターンの `model` が `gpt-6.2-sol`、`effort` が `low` であることと、読み取り専用の実行、対象、全入力、終了値、最終応答を照合する。欠測や不一致は[終了判定](docs/review-evidence.md#検査入力)で保留する。
 
 #### Cloud の徹底モードとレビュー結果
 

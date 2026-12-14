@@ -42,10 +42,12 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 | `head` と `mapping` | 最新 PR HEAD の小文字40桁 SHA と、検証時の対象 ID からその HEAD までの[照合記録](../README.md#コミット前後の照合)。検証時の ID は書き換えない |
 | `roles` | 最新の各試行に対する従来の応答に `rawRef` と `count` を加える。各所見は `severity`（major / minor）、`location`、`condition`、`cause`。場所・成立条件を含む所見参照を処置と追補に使い、訂正時は元の応答と照合し直す。古い応答は別に保存する |
 | `local` と `cloud` の共通項目 | `workId, targetId, rawRef, verified: true, readOk: true, complete: true, count, findings`。各所見は `severity`（P0〜P3 または major / minor）と `cause`。原文の重大度を維持する |
-| `local` の追加項目 | `model: 'gpt-6.2-sol', effort: 'high', fullInput: true, exit: 0`。読み取り専用で全差分を検査した実行と最終応答を照合する |
+| `local` の追加項目 | `model: 'gpt-6.2-sol', effort: 'low', fullInput: true, exit: 0`。読み取り専用で全差分を検査した保存ターンの実効値と最終応答を照合する |
 | `cloud` の追加項目 | 結果が対象にした `head`、`thorough: true`、実行時の有効設定の根拠 `settingRef`。受付だけでは完了にしない |
 | `ci` | 必須 CI の対象 `head`、全件成功を示す `passed: true` と根拠 `evidence` |
 | `previous` | 同じ仕事の前回の `carryForward`。受容や重複関係が落ちるため `unresolved` だけに絞らない。ゼロ件でも `[]`。前回と同じ参照は一度だけ数え、過去の QA・独立は台帳の元試行とも照合する |
+
+新たに `reviews.local` を判定するときは、レビュー方式を問わず Sol 6.2 Low の実行が必要。旧 High の応答は今回の合格証拠には使えない。旧版で確定した入力と判定は元の強度のまま保存し、履歴の参照には保存結果を使う。当時の判定を再現するときは当時の検証済みコミットを使う。過去の所見は引き続き `previous` に引き継ぐ。
 
 `cause` は親が根拠に沿って付ける原因の識別子または短い説明。同じ原因だけでは所見をまとめない。`rawRef` は前後に空白のない固定の参照とし、同じ原文の内容や順番を変更しない。持ち越しを含む別原文や追補への参照の使い回しを避ける。個別の処置を評価する前に、検査・対象対応・原文・処置一覧に不整合や未完了（`outstanding` を含む）がある場合は、処置を確定せず読み取れた所見を残す。仕事・対象・経路（担当試行または Cloud の報告 HEAD）・原文位置・重大度を特定できる検査結果は、旧版や原因等の転記不足でも保持する。転記不足や矛盾は原文で訂正してから再判定する。帰属不能な入力は親が原文を保全し、復旧まで `outstanding` に残す。同じ HEAD の同一 Cloud 所見が今回も確認できた場合は今回の検証 ID で処置を取り直す。照合は親が渡した記録の間で行う。原文を開く処理、GitHub への問い合わせ、過去記録の探索、台帳への自動保存は行わない。引き継ぎ元を省いて空配列にしたことや、原文と異なる件数の申告までは検出できない。
 

@@ -464,11 +464,33 @@ test('方式未記録の旧結果は再照合しても再掲のまま。後続�
     bySource: { 'harness-qa': 0, 'harness-reviewer': 0, 'local-review': 0, 'cloud-review': 0 },
     items: [], fixed: 0, unresolved: [], carryForward: [], outcome: 'zero'
   };
+  const oldInput = structuredClone(input);
+  oldInput.reviews.local.effort = 'high';
+  const oldRecord = { input: oldInput, result: { findingSummary: archived } };
+  assert.equal(reviewObservation('release', work, [oldRecord]).last.outcome, 'zero');
   const saved = { targetId, findingSummary: archived };
   const later = { targetId, findingSummary: { ...archived, outcome: 'blocked' } };
   const replay = { targetId, findingSummary: finish(input).findingSummary };
   assert.deepEqual(replay, saved);
   assert.equal(reviewObservation('release', work, [saved, later, replay]).last.outcome, 'blocked');
+});
+
+test('現行の終了判定には全方式で Sol 6.2 Low が必要', () => {
+  const legacy = fourSourceEvidence();
+  delete legacy.work.reviewMode;
+  for (const input of [legacy, fourSourceEvidence(), evidence()]) {
+    assert.equal(input.reviews.local.effort, 'low');
+    assert.equal(finish(input).status, ready);
+    for (const change of [{ effort: 'high' }, { effort: undefined }, { model: 'gpt-6.1-terra' }]) {
+      const other = structuredClone(input);
+      Object.assign(other.reviews.local, change);
+      const result = finish(other);
+      assert.equal(result.status, blocked);
+      if (other.work.reviewMode === 'two-source') {
+        assert.equal(result.findingSummary.sourceStatus['local-review'], 'incomplete');
+      }
+    }
+  }
 });
 
 test('未実施、原文の取得失敗、不完全な検査、実施済み0件を区別する', () => {
@@ -490,7 +512,7 @@ test('2経路でも検査、最新対象、処置、未回収を省略できな�
     e => { delete e.reviews; }, e => { delete e.reviews.local; }, e => { delete e.reviews.cloud; },
     e => { delete e.reviews.previous; }, e => { delete e.findingDispositions; },
     e => { e.tests[0].exit = 1; }, e => { e.reviews.local.count = 1; },
-    e => { e.reviews.local.effort = 'low'; }, e => { e.reviews.local.exit = 1; },
+    e => { e.reviews.local.exit = 1; },
     e => { e.reviews.local.targetId = '3'.repeat(64); }, e => { e.reviews.cloud.thorough = false; },
     e => { e.reviews.cloud.head = 'a'.repeat(40); }, e => { e.reviews.ci.passed = false; },
     e => { e.reviews.mapping.targetId = 'c'.repeat(64); }, e => { e.outstanding = ['unverified']; },

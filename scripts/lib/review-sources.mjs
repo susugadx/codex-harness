@@ -12,7 +12,7 @@ const reviewSources = Object.freeze({
 const inspectionStates = Object.freeze(['complete', 'not-run', 'incomplete', 'unavailable']);
 const commitId = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const externalSeverity = value => ['major','minor','P0','P1','P2','P3'].includes(value);
-const rawReference = value => hasText(value) && value === value.trim();
+export const rawReference = value => hasText(value) && value === value.trim();
 
 // 同じ位置でも転記が矛盾する間は両方を保持し、原文との照合を待つ。
 export function reviewKey(ref) {
@@ -33,7 +33,13 @@ export function validRoleFinding(f) {
   return ['major','minor'].includes(f?.severity) && [f.location,f.condition].every(hasText);
 }
 
-function attributableFinding(ref, work, reviewMode) {
+// Cloud の同一 HEAD への再照合では検証対象 ID が変わり得る。
+export function reportOrigin(source, report) {
+  return JSON.stringify([source, source === 'cloud-review' ? report.head : report.targetId,
+    checks.includes(source) ? report.attemptId : undefined]);
+}
+
+export function attributableFinding(ref, work, reviewMode) {
   if (!sources.includes(ref?.source) || ref.workId !== work.workId ||
       !rawReference(ref.rawRef) ||
       !Number.isSafeInteger(ref.number) || ref.number < 1) return false;
@@ -64,7 +70,7 @@ function checkPrerequisites(workId, targetId, reviews, problems) {
 }
 
 // 原文をどの対象の報告として照合できるかは、検査自体の完了と区別する。
-function attributableReview(name, report, workId) {
+export function attributableReview(name, report, workId) {
   return report?.verified === true && report.readOk === true && report.workId === workId &&
     digest(report.targetId) && (name !== 'cloud-review' || commitId(report.head));
 }
@@ -189,7 +195,7 @@ export function reviewInventory(work, { mode: reviewMode, recorded }, targetId, 
         cloud?.targetId === targetId && cloud.rawRef === ref.rawRef ? { ...ref, targetId } : ref;
       const key = reviewKey(current);
       const owner = originals.get(ref.rawRef);
-      const origin = JSON.stringify([ref.source, ref.head ?? ref.targetId, ref.attemptId]);
+      const origin = reportOrigin(ref.source, ref);
       const previousOrigin = prior.get(ref.rawRef);
       const same = isDeepStrictEqual(current, findings.get(key));
       const position = originalPosition(ref);

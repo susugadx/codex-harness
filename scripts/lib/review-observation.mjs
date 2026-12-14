@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { roleReports } from './review-checks.mjs';
+import { attributableFinding, attributableReview, rawReference, reportOrigin } from './review-sources.mjs';
 import { sha256 } from './target.mjs';
 import { reviewModeOf, sameReviewMode } from './work.mjs';
 
@@ -55,6 +57,31 @@ function checkReviewModes(ledger, records) {
   }
 }
 
+// 旧集計を再判定しない。同じ回で一つの原文を別の経路・試行の証拠にできない。
+function checkOrigins(copies, original) {
+  if (!copies.some(row => ['zero', 'justified'].includes(row.summary?.outcome))) return;
+  const owners = new Map();
+  function claim(source, report) {
+    if (!rawReference(report.rawRef)) return;
+    const owner = reportOrigin(source, report);
+    check(!owners.has(report.rawRef) || owners.get(report.rawRef) === owner);
+    owners.set(report.rawRef, owner);
+  }
+  for (const { input, summary } of copies) {
+    for (const [source, report] of [['local-review', input?.reviews?.local], ['cloud-review', input?.reviews?.cloud]]) {
+      if (attributableReview(source, report, original.workId)) claim(source, report);
+    }
+    for (const { reply, matches } of roleReports(original, input?.roles)) {
+      if (matches.length && reply.agent && digest(reply.targetId)) claim(reply.role, reply);
+    }
+    const previous = input?.reviews?.previous;
+    if (Array.isArray(previous)) for (const finding of previous) {
+      if (attributableFinding(finding, original, 'four-source')) claim(finding.source, finding);
+    }
+    for (const { finding } of summary?.items ?? []) claim(finding.source, finding);
+  }
+}
+
 // 親が保存した finish の写しを検査順で渡す。採否を再判定せず、原文の同じ位置を一度だけ数える。
 export function reviewObservation(work, ledger, records, versions = []) {
   checkReviewModes(ledger, records);
@@ -96,6 +123,13 @@ export function reviewObservation(work, ledger, records, versions = []) {
     const receipt = record == null ? null : JSON.parse(JSON.stringify(record));
     ordered.push({ record, input, summary, targetId, local, receipt, rank: inspectionOrder(targetId, receipt) });
   }
+  const rounds = Map.groupBy(ordered, row => {
+    const ref = row.record?.rawRef;
+    if (ref == null) return row;
+    check(rawReference(ref));
+    return ref;
+  });
+  for (const copies of rounds.values()) checkOrigins(copies, ledger);
   ordered.sort((a, b) => a.rank - b.rank);
 
   const receipts = [];
@@ -151,8 +185,7 @@ export function reviewObservation(work, ledger, records, versions = []) {
       }
       const key = sha256(JSON.stringify([work, f.rawRef, f.number]));
       // 同一 HEAD の Cloud は再照合時に検証 ID だけが変わり得る。
-      const origin = sha256(JSON.stringify([f.source, f.source === 'cloud-review' ? f.head : f.targetId,
-        f.attemptId]));
+      const origin = sha256(reportOrigin(f.source, f));
       const prior = history.get(key);
       // 同じ HEAD の転記補完などで、保留結果が現行・持ち越し両方の写しを持つ場合がある。
       const duplicate = positions.has(key);

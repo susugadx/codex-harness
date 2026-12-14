@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
+import { validStart } from './work-trials.mjs';
 import { observationWorkKey, observeTeam } from './team-observation.mjs';
 
 const day = 86_400_000;
@@ -10,8 +11,8 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 export function projectLedger(work) {
   if (work === null) return null;
   const { workId, start, attempts } = work;
-  if (!validId(workId) || !Number.isSafeInteger(start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
   const reviewMode = reviewModeOf(work);
+  if (!validId(workId) || !validStart(reviewMode, start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
   const roles = ledgerRoles(reviewMode);
   const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
   return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {

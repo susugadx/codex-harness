@@ -11,3 +11,7 @@
 TypeScript 5.9.3 の strict、allowJs、checkJs、noEmit、NodeNext、ES2024 で隔離比較した。モデル選択本体の拡張子を変えても、同じ依存先を含めると両方とも本体13件、試行管理11件の診断だった。診断数は不具合数ではない。
 
 試行の依存判定で引数と戻り値の集合に型を付けると、JSDoc と TypeScript の両方で正常例が通り、`dependsOn` を `dependOn` にした対照を検出した。配列の空きによる見落としは実行試験で守る。次に型を導入する場合は Git 原本を直接実行できる JSDoc と [checkJs](https://www.typescriptlang.org/tsconfig/checkJs.html) を優先する。今回の比較では移行に固有の効果を確認できず、ビルドや実行時依存を増やさない。検査専用の依存固定と更新を引き受ける判断は実案件の型起因の回帰が出た時に見直す。既存の入力検証と重なるスキーマや整形ツールも追加しない。
+
+## 実行環境
+
+[Node.js 26 LTS](https://nodejs.org/en/about/previous-releases) を正規検査に採用する。Windows の隔離比較では 22.20 と 26.15 で同じ試験が成功し、同じ環境別試験をスキップした。集計用の出力形式は TAP を明示する。日常利用の Node.js 22 との互換性を残し、リポジトリの検査環境の更新と端末への配布を分ける。

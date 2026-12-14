@@ -104,4 +104,4 @@
 
 ## codex-harness 自体の検査
 
-このリポジトリの検査は [CI](.github/workflows/harness-checks.yml) と同じ Node.js 22、PowerShell 7.4 以上、Python 3.12 と固定した skills-ref を使う。`node --test "tests/*.test.mjs"` と `python -X utf8 scripts/check-skills.py` を実行する。[入出力の制約](SECURITY.md) を守る。
+このリポジトリの検査は [CI](.github/workflows/harness-checks.yml) と同じ Node.js 26 LTS、PowerShell 7.4 以上、Python 3.12 と固定した skills-ref を使う。`node --test --test-reporter=tap "tests/*.test.mjs"` と `python -X utf8 scripts/check-skills.py` を実行する。[入出力の制約](SECURITY.md) を守る。

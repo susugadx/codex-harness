@@ -136,7 +136,7 @@ Windows では同一ユーザーの非昇格の外部 PowerShell 7 で同じ信�
 
 ### 親が使う記録と終了判定
 
-[実行例と異常系](tests/work.test.mjs) を参照。Node.js 22 からハーネスの scripts/lib を import する。Windows の Git は標準の Program Files 配下を使用する。
+[実行例と異常系](tests/work.test.mjs) を参照。Node.js 26 LTS（既存の Node.js 22 も利用可）からハーネスの scripts/lib を import する。Windows の Git は標準の Program Files 配下を使用する。
 
 - 親専用の Git 外の絶対パスで updateLedger を使い、初回だけ newWork を呼ぶ。新規 GitHub 案件の既定は `newWork(workId, { reviewMode: 'two-source' })`。[案件で4経路が必須なら four-source、再開なら保存方式](docs/review-evidence.md)を使う。予算も同じオプションに指定する。既存 API の方式省略は4経路なので混同しない。reserve で一意の試行 id、担当 agent、役 role、仕事の単位 task、完了済みの依存試行 dependsOn を渡す。編集する場合は必ず checkout と writes を宣言する。並列数は newWork の parallel で調整する。4経路での QA と独立レビューは各役の既定 task で全体を確認し、追加の担当に固有の task を指定する。追加の独立レビュー担当も役定義どおり全差分と直接の利用側を確認したうえで、担当ごとに異常系や権限など指定の観点を深掘りする。特定箇所だけの調査は explorer に任せ、独立検査の証拠に算入しない。回数を明示的に制限した場合だけ、予約で失効する検査と全体検査の残り枠を照合する。同じ対象の失敗・停止には利用可能な障害再試行枠を見込む。実際に infra-retry を使うのは障害復旧の証拠がある場合に限る。実装・調査では明示した対象と依存する検査の対象をそれぞれ維持し、対象の変更や取り外しは修正として扱う。後発の失敗や他の作業による障害枠の消費で不足したら合格にせず停止する。追加は initial、再検査は同じ役・task の先行試行と新しい進捗証拠を伴う fix とする。全員を別人とし、追加分も最新の応答が必要。台帳で管理する仕事は予約後に起動し、回収後に settle する。再試行では元の task を維持し、変更根拠の SHA-256 を progress に渡す。
 - completed は応答の回収を示す。所見は親が別に管理し、reserve の計算は試行の状態と依存に限る。明示上限がある場合、追加の分担を予約する前に親が未解決所見・未回収分を確認する。修正や再検査が必要な対象への追加は保留し、修正後の全体・既存分担の再検査を優先する。例えばレビュー2枠で初回に重大所見があれば、残る1枠は修正後の全体レビューに使う。上限内で必要な検査を揃えられなければ停止し、不足を報告する。
@@ -212,7 +212,7 @@ model_reasoning_effort = "high"
 
 1. 親は既存の本人専用台帳を使う。試行を `reserve` するとき、既存の `checkout` と `writes` に加え、生成元 Worktree の Git ルートの絶対パスを `artifactWorktree` に渡す。親が生成元 Worktree の Git ルートで予約する場合は `reserve(work, { id: 'report-1', role: 'parent', agent: 'lead', artifactWorktree: process.cwd() })` と指定できる。台帳は生成元 Worktree と重ならない本人専用ディレクトリに置く。同じパスで Worktree を作り直した場合は、新しい実体を予約した試行を使う。
 2. 親は新規生成した本文を確認し、本人が承認した案件・種別、指定した信頼済みの Bridge 実行ファイルと設定ファイルを使う。登録権限は Bridge の案件別所有者設定 `artifact_root` と `artifact_kinds` で決まる。
-3. 配布で固定したコミットのクリーンなチェックアウトから、[入口](scripts/artifact-handoff.mjs) と、`scripts/lib/work.mjs`、`scripts/lib/target.mjs` を含むすべての直接・間接の依存ファイルを同じコミットの Git 原本と照合する。生成元の Git ルートで Node.js 22 と PowerShell 7.4 以上を使う。以下の `$harness` は固定チェックアウト、`$ledger` は既存台帳ディレクトリ、`$draft` は作成した公開用本文、`$bridgeExe`、`$bridgeConfig`、`$projectId` は所有者指定値。
+3. 配布で固定したコミットのクリーンなチェックアウトから、[入口](scripts/artifact-handoff.mjs) と、`scripts/lib/work.mjs`、`scripts/lib/target.mjs` を含むすべての直接・間接の依存ファイルを同じコミットの Git 原本と照合する。生成元の Git ルートで Node.js 26 LTS または 22 と PowerShell 7.4 以上を使う。以下の `$harness` は固定チェックアウト、`$ledger` は既存台帳ディレクトリ、`$draft` は作成した公開用本文、`$bridgeExe`、`$bridgeConfig`、`$projectId` は所有者指定値。
 
 ```powershell
 function Invoke-ArtifactSave {
@@ -320,6 +320,8 @@ node $handoff draft-grant --root $knownOutputs --file 'reports/summary.md' `
 Codex Cloud で必要な案件固有の手順や制約は、各プロジェクトの `AGENTS.md` で管理する。共通ルールを Cloud の作業にも適用する場合は、案件の `AGENTS.md` や作業の指示に必要な内容を反映する。
 
 ## 開発とレビュー
+
+正規検査は [Node.js 26 LTS](https://nodejs.org/en/about/previous-releases) を使い、[検査コマンド](AGENTS.md#codex-harness-自体の検査)で TAP を明示する。出力形式の既定に依存せず合格・失敗・スキップを分けて記録する。CI の更新で利用者の実行環境は変更しない。
 
 - 小さな修正も[実装とテストの構造確認](AGENTS.md#実装とテストの構造確認)を通す。バグ修正では失敗を示すテストと正常対照を用意し、挙動を決めている箇所で直す。共有契約を変えるときは、その値を使う表示・実行や手動・自動の経路を確認する。
 - 挙動を保つリファクタリングは、変更前後に同じテストを走らせて確かめる。

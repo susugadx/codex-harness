@@ -2,8 +2,8 @@
 
 [finish](../scripts/lib/work.mjs) は台帳の `reviewMode` で必須経路を決める。どちらの方式でも必須テスト、依存関係、未回収、`outstanding`、最新 HEAD との対応、必要な CI と全所見の処置を照合する。合格後も本人の受け入れや統合条件の確認が残る。
 
-- `newWork('release', { reviewMode: 'two-source' })` はローカルと Cloud の2経路。明示的に移行する GitHub の仕事で使う。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。観測側の対応前はこの方式の記録を旧集計へ渡さない。
-- `four-source` は従来の4経路。作成時の方式指定省略と、方式が記録されていない旧台帳にはこちらを適用する。QA・独立レビューの全体検査と追加 task、独立性、追補の要件を維持する。未取得や役の欠落を理由に2経路に切り替えない。
+- `newWork('release', { reviewMode: 'two-source' })` はローカルと Cloud の2経路。新規 GitHub 案件ではこの指定を標準とする。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。観測側の対応前はこの方式の記録を旧集計へ渡さない。
+- `four-source` は従来の4経路。案件で4経路が必須なら開始時に `reviewMode: 'four-source'` を指定する。作成時の方式指定省略と、方式が記録されていない旧台帳にはこちらを適用する。QA・独立レビューの全体検査と追加 task、独立性、追補の要件を維持する。未取得や役の欠落を理由に2経路に切り替えない。
 
 同じ仕事の途中で方式を変更しない。`newWork`、`readLedger`、`updateLedger` の戻り値をそのまま利用すると、予約・終了判定で方式の書き換えを検知する。不一致の間は保留し、所見の持ち越しと検査実績の範囲は元の方式で照合する。`updateLedger` は保存時に元台帳と照合し、方式欄の追加・削除も拒否する。別に作った写しや外部入力の来歴はそれだけでは判別できない。親が仕事 ID と元台帳の方式を照合する。旧台帳・過去の原文と処置はそのまま保存し、再開時は当時の方式で照合する。両方式の[正常例と失敗例](../tests/review-mode.test.mjs)を参照。
 
@@ -65,7 +65,7 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 - 処置は `finding` に加えて `status, action, requirement, condition, impact, evidence, decidedBy` を必須とする。確認済みの反証・見送り・受容・重複は `non-blocking` と `refute / defer / accept / duplicate` の組み合わせ。受容には `remainingImpact` を残す。処置済みの受容も次の検査で保存した処置と残存影響を照合し、対象変更時は再検証と該当方式の追補を取り直す。修正確認後は持ち越さない。`fix-required` と `pending` は保留する。
 - 2経路では各処置に事実の成立 `established` と今回その所見自体に修正が必須だったかを示す `requiresFix` を真偽値で記録する。反証は両方 false、成立した追加保証の見送りや限定的な既存不具合の受容は true / false。重複は元の成立判断に合わせ、別の修正は不要とする。修正確認は必須なら true / true、任意なら true / false とし、どちらにも同じ再検証を求める。契約違反・回帰・重大な実害は修正し、影響不明や重要な未検証は保留する。
 - major、P0〜P2 の非ブロッカー判断と、重大度を問わず受容には追補が必要。2経路では major、P0〜P2 の修正確認にも追補を付ける。`confirmation.decision` は確認時の処置全体（`confirmation` を除く）の独立した写し。変更時は再確認する。原文とは別の追補参照を `evidence` に記録し、判定時に写しを作り直さない。
-  - 2経路では親が原文、成立条件、契約、反証実験または修正検証と正常対照の操作・結果、残存影響を照合し、処置に `remainingImpact`、追補に `confirmation: { kind: 'parent', decision, targetId, head, localRef, cloudRef, experiment, control, evidence }` を残す。現在の検証 ID・最新 HEAD と両原文の `rawRef` に結ぶ。片方の沈黙を同意とみなさない。
+  - 2経路では[必要な独立確認](../AGENTS.md#所見の採否)を仕事記録に残した上で、親が原文、成立条件、契約、反証実験または修正検証と正常対照の操作・結果、残存影響を照合し、処置に `remainingImpact`、追補に `confirmation: { kind: 'parent', decision, targetId, head, localRef, cloudRef, experiment, control, evidence }` を残す。現在の検証 ID・最新 HEAD と両原文の `rawRef` に結ぶ。片方の沈黙を同意とみなさない。
   - 4経路では `confirmation: { decision, attemptId, agent, confirmed: true, evidence }` を添える。判断者と異なる最新の有効な独立担当の試行・担当 ID、確認結果と写しを照合する。
 - `duplicateOf` は同じ原因の処置済み原所見を直接指す。重複の連鎖・循環、修正済みの別対象の所見（Cloud 同士では異なる報告 HEAD も含む）で再発を閉じる処置は無効。追補が必要な重複では元の処置の写し `confirmation.originalDecision`（追補を除く）も照合し、元の処置が変われば重複側も再確認する。
 - 旧対象の未解決所見と必要な重複元は元の参照を維持する。重複関係とそれぞれの処置も保存し、再検証して渡す。今回の対象で再検証し、処置に `verifiedTargetId` と再検証の根拠を記録する。旧 HEAD の Cloud 所見は、対象 ID が同じでも必ず最新の `verifiedHead` と `verifiedTargetId` の両方で再検証する。どの経路でも、任意で付けた再検証 ID や HEAD も最新のものと照合する。修正を確認した場合は `action: 'fix', status: 'fixed'`。同じ対象の再検査で再掲されなかっただけでは修正済みにできない。Cloud 所見は重複元の修正に依拠する場合も、検証 ID と報告 HEAD が両方変わっていることを必要とする。

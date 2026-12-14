@@ -42,7 +42,7 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 | `head` と `mapping` | 最新 PR HEAD の小文字40桁 SHA と、検証時の対象 ID からその HEAD までの[照合記録](../README.md#コミット前後の照合)。検証時の ID は書き換えない |
 | `roles` | 最新の各試行に対する従来の応答に `rawRef` と `count` を加える。各所見は `severity`（major / minor）、`location`、`condition`、`cause`。場所・成立条件を含む所見参照を処置と追補に使い、訂正時は元の応答と照合し直す。古い応答は別に保存する |
 | `local` と `cloud` の共通項目 | `workId, targetId, rawRef, verified: true, readOk: true, complete: true, count, findings`。各所見は `severity`（P0〜P3 または major / minor）と `cause`。原文の重大度を維持する |
-| `local` の追加項目 | `model: 'gpt-6.2-sol', effort: 'low', fullInput: true, exit: 0`。[取得方法に応じた全差分の照合と担当の自主調査](../README.md#ローカル専用レビューの自動起動)、保存ターンの実効権限と起動指定の一致、操作履歴が承認範囲内であること、対象の前後一致、最終応答を確認できるまで complete を true にしない |
+| `local` の追加項目 | `model: 'gpt-6.2-sol', effort: 'low', fullInput: true, exit: 0`。[確認手順](../README.md#ローカル専用レビューの自動起動)に従い、全変更を対象に取得できたときだけ `fullInput` を true にする。分割取得も可。取得方法・権限を問わず、対象・実効条件・最終応答・禁止操作がないことを確認できない場合や、影響先の調査不能・重要な未確認がある場合は `complete: false`。既に読めた所見は残す |
 | `cloud` の追加項目 | 結果が対象にした `head`、`thorough: true`、実行時の有効設定の根拠 `settingRef`。受付だけでは完了にしない |
 | `ci` | 必須 CI の対象 `head`、全件成功を示す `passed: true` と根拠 `evidence` |
 | `previous` | 同じ仕事の前回の `carryForward`。受容や重複関係が落ちるため `unresolved` だけに絞らない。ゼロ件でも `[]`。前回と同じ参照は一度だけ数え、過去の QA・独立は台帳の元試行とも照合する |

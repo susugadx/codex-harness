@@ -24,6 +24,16 @@ function evidence(work = newWork('release', { reviewMode: 'two-source' }, 0),
   };
 }
 
+test('必須テスト名の空きは保存前も保存後も完了の証拠にならない', () => {
+  const input = evidence();
+  assert.equal(finish(input).status, ready);
+  for (const requiredTests of [Array(1), ['suite', , 'suite']]) {
+    for (const names of [requiredTests, JSON.parse(JSON.stringify(requiredTests))]) {
+      assert.deepEqual(finish({ ...input, requiredTests: names }).problems, ['最新対象の必須テスト不足']);
+    }
+  }
+});
+
 test('明示した2経路は実施した検査だけを数え、台帳の再読込でも変わらない', t => {
   const dir = mkdtempSync(join(tmpdir(), 'review-mode-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -23,10 +23,13 @@ function testResult(tests, targetId, name) {
   return null;
 }
 
-function checkRequiredTests({ targetId, tests, requiredTests }, problems) {
-  if (!Array.isArray(requiredTests) || !requiredTests.length || !Array.isArray(tests) ||
-      !requiredTests.every(name => hasText(name) && testResult(tests, targetId, name)))
-    problems.push('最新対象の必須テスト不足');
+function requiredTestsPassed({ targetId, tests, requiredTests }) {
+  if (!Array.isArray(requiredTests) || !requiredTests.length || !Array.isArray(tests)) return false;
+  // every は空きを飛ばすため、保存前も各位置を確認する。
+  for (const name of requiredTests) {
+    if (!hasText(name) || !testResult(tests, targetId, name)) return false;
+  }
+  return true;
 }
 
 // 元台帳に残る依存は部分取得でも同じ順序・完了条件で確かめる。
@@ -165,7 +168,7 @@ export function assessEvidence(input, context) {
   const problems = [...outstanding];
   if (!context.valid) problems.push('仕事のレビュー方式が不正');
   if (!digest(targetId)) problems.push('対象未特定');
-  checkRequiredTests(input, problems);
+  if (!requiredTestsPassed(input)) problems.push('最新対象の必須テスト不足');
   const { inventory, findings, independentAgents } = collectReviews(input, context, problems);
   const findingSummary = !inventory && findingDispositions === undefined ? undefined :
     checkDispositions(findingDispositions, work.workId, targetId, findings, independentAgents, problems, inventory);

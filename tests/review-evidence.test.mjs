@@ -105,6 +105,7 @@ test('欠落・未取得は指摘ゼロにせず、古い証拠と未完了の�
     ['mapping for another target', e => { e.reviews.mapping.targetId = sha256('another target'); }],
     ['mapping for another head', e => { e.reviews.mapping.head = oldHead; }],
     ['local partial input', e => { e.reviews.local.fullInput = false; }],
+    ['local impact unavailable', e => { e.reviews.local.complete = false; }, 'local-review'],
     ['local wrong effort', e => { e.reviews.local.effort = 'medium'; }],
     ['cloud old head', e => { e.reviews.cloud.head = oldHead; }],
     ['cloud lacks settings evidence', e => { delete e.reviews.cloud.settingRef; }],

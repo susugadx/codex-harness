@@ -69,6 +69,7 @@ function attributableReview(name, report, workId) {
     digest(report.targetId) && (name !== 'cloud-review' || commitId(report.head));
 }
 
+// fullInput は親が確認した取得範囲。影響先の調査完了は complete で別に確認する。
 function completeExternal(name, report) {
   if (report.complete !== true) return false;
   return name === 'local-review'

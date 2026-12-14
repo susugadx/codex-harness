@@ -13,8 +13,12 @@ const probe = {
 const hard = { role: 'worker', difficulty: 'hard', environment: 'desktop-1' };
 
 test('確認済みの同じ実行環境でだけ Astra 6.3 を候補にする', () => {
-  assert.deepEqual(agentRecommendation({ ...hard, probe }), { ...candidate, probeStatus: 'verified' });
-  assert.equal(agentRecommendation({ ...hard, probe, environment: 'desktop-2' }).model, 'gpt-6.2-astra');
+  for (const role of ['worker', 'explorer']) {
+    const request = { ...hard, role, probe };
+    assert.deepEqual(agentRecommendation(request), { ...candidate, probeStatus: 'verified' });
+    assert.deepEqual(agentRecommendation({ ...request, environment: 'desktop-2' }),
+      { model: 'gpt-6.2-astra', effort: 'high', probeStatus: 'unobserved' });
+  }
   assert.equal(agentRecommendation({ ...hard, probe: { environment: probe.environment, availability: 'unsupported' } }).model, 'gpt-6.2-astra');
   assert.equal(agentRecommendation({ ...hard }).probeStatus, 'unobserved');
   const listedOnly = { environment: probe.environment, availability: 'selectable' };
@@ -79,5 +83,4 @@ test('小問は親の直接照会で済み、判明した原因を次の担当�
   assert.equal(agentRecommendation({ role, difficulty: 'bounded' }).model, 'gpt-6-luna');
   assert.equal(agentRecommendation({ role, difficulty: 'specified' }).model, 'gpt-6.1-terra');
   assert.equal(agentRecommendation({ role, difficulty: 'complex' }).model, 'gpt-6.2-sol');
-  assert.equal(agentRecommendation({ ...hard, probe }).model, 'gpt-6.3-astra');
 });

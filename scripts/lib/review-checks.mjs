@@ -61,7 +61,7 @@ function checkRequiredRoles(attempts, inventory, problems) {
 
 // 試行の一覧だけでは、届いたが台帳と照合できなかった応答が残らない。
 // 先に全応答を分類し、最新試行の確認と旧応答の保全に同じ帰属判定を使う。
-function* roleReports(work, roles) {
+export function* roleReports(work, roles) {
   // 重複 ID の台帳は終了不可だが、役・担当・対象で帰属できる所見は残す。
   const attempts = Map.groupBy(work.attempts, a => a.id);
   for (const reply of Array.isArray(roles) ? roles : []) {

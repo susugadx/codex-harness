@@ -450,7 +450,9 @@ function project(job, evidence, withheld) {
   if (result.quality?.followupMs == null) issues.add('followup-unavailable');
   // CLI と同じ構造・列挙値・試行窓の検証を投影の返却前に行う。計測は行わない。
   normalizeRecord({ project, work: ledger, measurement: result });
-  const review = reviewObservation(work, bound, evidence.reviews ?? [], versions);
+  // 元の担当名と確認済みの対象を親の照合だけに使う。出力の ledger は許可列のまま。
+  const attempts = job.ledger.attempts.map(({ id, agent }) => ({ ...trials.get(id), agent }));
+  const review = reviewObservation(work, { ...bound, attempts }, evidence.reviews ?? [], versions);
   return { job: result, snapshot: { work, reviewMode: reviewModeOf(ledger), ...snapshot, review, issues: [...issues] } };
 }
 

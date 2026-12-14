@@ -167,6 +167,81 @@ function record(items, target = targetId, blocked = false) {
 }
 const review = (...reviews) => projectWork({ reviews }).snapshot.review;
 
+test('同じ検査回の別の写しで同じ原文を独立した経路として数えない', () => {
+  const report = { workId, targetId, rawRef: 'report', verified: true, readOk: true, findings: [], count: 0 };
+  const local = { ...record([]), rawRef: 'round' };
+  local.input.reviews = { local: report };
+  const other = { rawRef: 'round', input: { targetId, reviews: { cloud: { ...report, head: 'a'.repeat(40) } } } };
+  for (const rawRef of ['round ', ' round', '', 42]) {
+    assert.throws(() => review({ ...local, rawRef }, { ...other, rawRef }), /conflicting/);
+  }
+  const incomplete = structuredClone(other);
+  incomplete.input.reviews.cloud.rawRef = '';
+  assert.equal(review(incomplete, local).last.outcome, 'zero');
+  assert.equal(review(local, incomplete).last, null);
+  const one = record([]);
+  one.input.reviews = { ...local.input.reviews, ...other.input.reviews };
+  assert.throws(() => review(one), /conflicting/);
+  assert.equal(review({ input: other.input }, { input: local.input, result: local.result }).last.outcome, 'zero');
+  one.input.reviews.cloud = { ...one.input.reviews.cloud, rawRef: 'another' };
+  assert.equal(review(one).last.outcome, 'zero');
+  const qa = { rawRef: 'round', input: { targetId, roles: [{ ...report, role, attemptId: trial.id, agent: 'peer' }] } };
+  const original = { ...job, ledger: { ...job.ledger, attempts: [{ ...trial, agent: 'peer' }] } };
+  const read = (...reviews) => projectWork({ reviews }, original).snapshot.review;
+  const projected = projectWork({ reviews: [qa] }, original);
+  assert.doesNotMatch(JSON.stringify(projected), /peer/);
+  assert.equal(original.ledger.attempts[0].agent, 'peer');
+  for (const copy of [other, qa]) {
+    assert.throws(() => read(local, copy), /conflicting/);
+    assert.throws(() => read(copy, local), /conflicting/);
+    const partial = structuredClone(copy);
+    delete (partial.input.roles?.[0] ?? partial.input.reviews.cloud).findings;
+    assert.throws(() => read(partial, local), /conflicting/);
+  }
+  for (const mismatch of [{ agent: 'another' }, { attemptId: 'unknown' }, { targetId: prior }]) {
+    const copy = structuredClone(qa);
+    Object.assign(copy.input.roles[0], mismatch);
+    assert.equal(read(copy, local).last.outcome, 'zero');
+  }
+  const unbound = structuredClone(qa);
+  delete unbound.input.roles[0].targetId;
+  const old = { ...job, ledger: { ...job.ledger, attempts: [{ ...trial, agent: 'peer', targetId: undefined }] } };
+  assert.equal(projectWork({ reviews: [unbound, local] }, old).snapshot.review.last.outcome, 'zero');
+  const supplemented = { ...old, attempts: [{ id: trial.id, targetId }] };
+  assert.throws(() => projectWork({ reviews: [qa, local] }, supplemented), /conflicting/);
+  assert.equal(projectWork({ reviews: [qa] }, supplemented).snapshot.review.last, null);
+  assert.equal(old.ledger.attempts[0].targetId, undefined);
+  const resultOnly = { ...record([item(1, 'refute')]), rawRef: 'round' };
+  const tracked = { ...report, rawRef: 'private-reference', attemptId: 'trace', count: 1,
+    findings: [{ severity: 'P2', cause: 'private-cause' }] };
+  assert.equal(read({ ...resultOnly, input: { targetId, reviews: { local: tracked } } }).last.outcome, 'justified');
+  const cloud = structuredClone(other);
+  cloud.input.reviews.cloud.rawRef = 'private-reference';
+  assert.throws(() => read(cloud, resultOnly), /conflicting/);
+  const carried = item(1, 'fix', true);
+  assert.throws(() => read(cloud, { ...record([carried]), rawRef: 'round' }), /conflicting/);
+  const history = { rawRef: 'round', input: { targetId, reviews: { previous: [carried.finding] } } };
+  const priorResult = { ...record([carried]), rawRef: 'round' };
+  assert.equal(read(history, priorResult).last.carried, 1);
+  assert.throws(() => read(history, { ...cloud, result: local.result }), /conflicting/);
+  const repeated = structuredClone(cloud);
+  repeated.input.reviews.cloud.targetId = prior;
+  assert.equal(read(repeated, { ...cloud, result: local.result }).last.outcome, 'zero');
+  repeated.input.reviews.cloud.head = 'b'.repeat(40);
+  assert.throws(() => read(repeated, { ...cloud, result: local.result }), /conflicting/);
+  assert.equal(read(local, structuredClone(local)).last.outcome, 'zero');
+  assert.equal(read({ ...other, rawRef: 'earlier' }, local).last.outcome, 'zero');
+  const blocked = record([], targetId, true);
+  assert.equal(read(other, { ...local, result: blocked.result }).last.outcome, 'blocked');
+  local.result.findingSummary.optional = undefined;
+  assert.deepEqual(read(local, JSON.parse(JSON.stringify(local))), read(local));
+  const pending = { ...record([item(1, null)], targetId, true), rawRef: 'round' };
+  assert.throws(() => read({ ...cloud, result: local.result }, pending), /conflicting/);
+  assert.throws(() => read(pending, { ...cloud, result: local.result }), /conflicting/);
+  assert.equal(read({ ...pending, rawRef: 'previous' }, resultOnly).last.outcome, 'justified');
+  assert.equal(read(other, qa).last, null);
+});
+
 test('legacy summary zero preserves three separate local dispositions without claiming all sources', () => {
   const legacy = { targetId, decision: { findingSummary: { total: 0 } }, localFindingCount: 3,
     localDecisions: ['defer', 'refute', 'defer'].map((action, i) =>

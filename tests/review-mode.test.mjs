@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { reviewObservation } from '../scripts/lib/review-observation.mjs';
+import { projectLedger } from '../scripts/lib/work-observation.mjs';
 import { completedRole, externalReviews } from './helpers/review-input.mjs';
 
 const targetId = '1'.repeat(64);
@@ -171,6 +172,93 @@ function fourSourceEvidence() {
   input.roles = ['harness-qa', 'harness-reviewer'].map(role => completedRole(input, role, role, role));
   return input;
 }
+
+test('0件でも2経路の原本の参照を当時の仕事と対象に結び、4経路の保存形式を保つ', () => {
+  const input = evidence(newWork('release', { reviewMode: 'two-source' }, 7));
+  const saved = finish(input);
+  input.reviews.local.rawRef = 'later';
+  assert.equal(saved.findingSummary.outcome, 'zero');
+  assert.deepEqual(saved.findingSummary.sourceRefs, {
+    workId: 'release', start: 7, targetId, head, local: 'local-report', cloud: 'cloud-report'
+  });
+  const earlier = fourSourceEvidence();
+  for (const work of [earlier.work, { ...earlier.work }]) {
+    if (work !== earlier.work) delete work.reviewMode;
+    const result = finish({ ...earlier, work });
+    assert.equal(result.status, ready);
+    assert.equal(Object.hasOwn(result.findingSummary, 'sourceRefs'), false);
+  }
+});
+
+test('同じ参照でも二つの原文を読んだ重複と、読めなかった報告を区別する', () => {
+  const input = evidence();
+  const { local, cloud } = input.reviews;
+  cloud.rawRef = local.rawRef;
+  const shared = finish(input);
+  assert.equal(shared.status, blocked);
+  assert.equal(shared.findingSummary.sourceRefs.duplicate, true);
+  assert.deepEqual(shared.findingSummary.bySource, { 'local-review': null, 'cloud-review': null });
+  cloud.readOk = false;
+  input.outstanding = shared.problems;
+  const unread = finish(input);
+  assert.equal(unread.status, blocked);
+  assert.equal(unread.findingSummary.sourceRefs.duplicate, false);
+  assert.equal(unread.findingSummary.bySource['local-review'], 0);
+  assert.equal(unread.findingSummary.sourceStatus['cloud-review'], 'unavailable');
+  delete input.reviews.cloud;
+  const absent = finish(input).findingSummary;
+  assert.equal(absent.sourceRefs.cloud, null);
+  assert.equal(Object.hasOwn(absent.sourceRefs, 'duplicate'), false);
+  assert.equal(absent.sourceStatus['cloud-review'], 'not-run');
+});
+
+test('未確定の報告先は原入力に残し、確定した原文の対応には使わない', () => {
+  for (const value of [undefined, null, '', head.slice(0, 7), 'g'.repeat(40)]) {
+    const input = evidence();
+    input.reviews.head = value;
+    const { status, findingSummary } = finish(input);
+    assert.equal(status, blocked);
+    assert.equal(findingSummary.head, value);
+    assert.equal(findingSummary.sourceRefs.head, null);
+    assert.equal(findingSummary.bySource['cloud-review'], null);
+    assert.equal(findingSummary.bySource['local-review'], 0);
+  }
+});
+
+test('開始時刻を欠く台帳を再読込しても2経路の0件を確定しない', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = evidence();
+  delete input.work.start;
+  updateLedger(dir, () => input.work);
+  const work = readLedger(dir);
+  for (const start of [undefined, null, -1, 0.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    const result = finish(evidence(start === undefined ? work : { ...work, start }));
+    assert.equal(result.status, blocked);
+    assert.equal(result.findingSummary.outcome, 'blocked');
+    assert.equal(JSON.parse(JSON.stringify(result)).findingSummary.sourceRefs.start, null);
+  }
+  const zero = finish(evidence({ ...work, start: 0 }));
+  assert.equal(zero.status, ready);
+  assert.equal(zero.findingSummary.sourceRefs.start, 0);
+});
+
+test('2経路は負の開始時刻を作成・予約・投影で拒否し、旧4経路の扱いを保つ', () => {
+  const make = start => newWork('release', { reviewMode: 'two-source' }, start);
+  const startTrial = work => reserve(work, { id: 'edit', agent: 'lead', role: 'parent' }, 0);
+  assert.throws(() => make(-1), /invalid/);
+  const work = make(0);
+  work.start = -1;
+  assert.throws(() => startTrial(work), /invalid/);
+  assert.throws(() => projectLedger(work), /invalid/);
+  assert.deepEqual(work.attempts, []);
+  work.start = 0;
+  startTrial(work);
+  assert.equal(projectLedger(work).start, 0);
+  const old = newWork('release', { reviewMode: 'four-source' }, -1);
+  startTrial(old);
+  assert.equal(projectLedger(old).start, -1);
+});
 
 test('4経路では試行・応答の有無と帰属を両側から照合する', () => {
   for (const [description, change, expected] of [

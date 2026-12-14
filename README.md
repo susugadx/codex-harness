@@ -168,7 +168,7 @@ model_reasoning_effort = "high"
 
 1. 親は既存の本人専用台帳を使う。試行を `reserve` するとき、既存の `checkout` と `writes` に加え、生成元 Worktree の Git ルートの絶対パスを `artifactWorktree` に渡す。親が生成元 Worktree の Git ルートで予約する場合は `reserve(work, { id: 'report-1', role: 'parent', agent: 'lead', artifactWorktree: process.cwd() })` と指定できる。台帳は生成元 Worktree と重ならない本人専用ディレクトリに置く。同じパスで Worktree を作り直した場合は、新しい実体を予約した試行を使う。
 2. 親は新規生成した本文を確認し、本人が承認した案件・種別、指定した信頼済みの Bridge 実行ファイルと設定ファイルを使う。登録権限は Bridge の案件別所有者設定 `artifact_root` と `artifact_kinds` で決まる。
-3. 配布で固定したコミットのクリーンなチェックアウトから、[入口](scripts/artifact-handoff.mjs) と `scripts/lib/work.mjs`、`scripts/lib/target.mjs` を Git 原本と照合する。生成元の Git ルートで Node.js 22 と PowerShell 7.4 以上を使う。以下の `$harness` は固定チェックアウト、`$ledger` は既存台帳ディレクトリ、`$draft` は作成した公開用本文、`$bridgeExe`、`$bridgeConfig`、`$projectId` は所有者指定値。
+3. 配布で固定したコミットのクリーンなチェックアウトから、[入口](scripts/artifact-handoff.mjs) と、`scripts/lib/work.mjs`、`scripts/lib/target.mjs` を含むすべての直接・間接の依存ファイルを同じコミットの Git 原本と照合する。生成元の Git ルートで Node.js 22 と PowerShell 7.4 以上を使う。以下の `$harness` は固定チェックアウト、`$ledger` は既存台帳ディレクトリ、`$draft` は作成した公開用本文、`$bridgeExe`、`$bridgeConfig`、`$projectId` は所有者指定値。
 
 ```powershell
 function Invoke-ArtifactSave {

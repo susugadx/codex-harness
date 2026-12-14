@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { newWork } from '../scripts/lib/work.mjs';
+import { externalReviews } from './helpers/review-input.mjs';
+import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { observeWorkRecords, projectLedger, reprojectFourSource } from '../scripts/lib/work-observation.mjs';
 import { projectWorkBatch } from '../scripts/lib/work-evidence.mjs';
@@ -557,4 +558,157 @@ test('同じモデル構成でも方式が違えば比較・改善候補を保�
   assert.equal(mixed.comparison.overallReason, 'different-review-modes');
   assert.equal(mixed.comparison.regressionsPresent, true);
   assert.equal(mixed.candidate, null);
+});
+
+test('2経路の最新の保存一組から件数を読み、再訪前の結果や部分的な写しを混ぜない', () => {
+  const workId = 'daily';
+  const ledger = newWork(workId, { reviewMode: 'two-source' }, 10);
+  reserve(ledger, { id: 'dev', role: 'worker', agent: 'private-worker' }, 11);
+  settle(ledger, 'dev', 'completed', 12);
+  const versions = [targetId, sha256('other'), targetId].map((targetId, i) => ({ reviewRound: i + 1, targetId }));
+  const input = {
+    work: ledger, targetId, requiredTests: ['suite'],
+    tests: [{ name: 'suite', targetId, exit: 0, count: 1, source: 'process' }],
+    reviews: externalReviews({ workId, targetId, head: 'a'.repeat(40), localRef: 'private-local',
+      cloudRef: 'private-cloud', mappingEvidence: 'tree', ciEvidence: 'checks' }),
+    findingDispositions: []
+  };
+  const saved = () => JSON.parse(JSON.stringify({ reviewRound: 3, input, result: finish(input) }));
+  let turnUsage, metrics;
+  const read = (...reviews) => projectWorkBatch(batch, [{
+    job: { project, workId, ledger },
+    checked: { project, workId, verified: true, versions, reviews, turnUsage, metrics }
+  }]).snapshots[0].review;
+  const ready = input.reviews;
+  input.reviews = { previous: [] };
+  assert.deepEqual(read(saved()).issues, ['review-blocked']);
+  for (const reviews of [{ ...ready, local: null }, { ...ready, cloud: { ...ready.cloud, readOk: false } }]) {
+    input.reviews = reviews;
+    assert.deepEqual(read(saved()).issues, ['review-blocked', 'review-unavailable']);
+  }
+  input.reviews = ready;
+  const clean = saved();
+  const result = read(clean);
+  assert.equal(result.last.outcome, 'zero');
+  assert.deepEqual(result.last.bySource, { 'local-review': 0, 'cloud-review': 0 });
+  assert.doesNotMatch(JSON.stringify(result), /private-|suite/);
+  assert.deepEqual(read(clean, structuredClone(clean)), result);
+  versions[2].regular = { targetId, started: 15, ended: 16 };
+  versions[2].local = { session: 's', turn: 't', targetId, model: 'gpt-6.2-sol', effort: 'low',
+    started: 20, ended: 25, exit: 0 };
+  turnUsage = { records: [{ type: 'token_usage_record', timestamp: 22,
+    payload: { thread_id: 's', turn_id: 't', response_id: 'r',
+      usage: { input_tokens: 3, cached_input_tokens: 1, output_tokens: 2, total_tokens: 5 } } }] };
+  for (const mismatch of [{ exit: 1 }, { state: 'stopped' }, { effort: 'high' }, { complete: false }]) {
+    const local = versions[2].local;
+    versions[2].local = { ...local, ...mismatch };
+    assert.throws(() => read(clean));
+    versions[2].local = local;
+  }
+  const running = [{ id: 'before', targetId, role: 'local-review', state: 'running', started: 20, observedThrough: 24 }];
+  const partial = { ...versions[2].local, attemptId: 'before', ended: undefined };
+  const measure = local => projectWorkBatch(batch, [{
+    job: { project, workId, ledger, external: running },
+    checked: { project, workId, verified: true, versions: [{ ...versions[2], local }], reviews: [clean] }
+  }]).snapshots[0];
+  assert.equal(measure(partial).review.last.outcome, 'zero');
+  assert.ok(measure(partial).issues.includes('external-window-unavailable'));
+  assert.throws(() => measure({ ...partial, state: 'stopped' }));
+  const supplement = effort => projectWorkBatch(batch, [{ job: { project, workId, ledger },
+    checked: { project, workId, verified: true, reviews: [clean],
+      versions: [{ targetId, reviewRound: 3, local: { session: 's', turn: 't', targetId, attemptId: 'late' } }],
+      responses: [{ workId, session: 's', turn: 't', targetId, attemptId: 'late', effort, records: [] }] }
+  }]).snapshots[0];
+  assert.equal(supplement('low').review.last.outcome, 'zero');
+  assert.throws(() => supplement('high'));
+  versions.push(structuredClone(versions[2]));
+  assert.deepEqual(read(clean), result);
+  versions[3].regular = { targetId, started: 17, ended: 18 };
+  assert.throws(() => read(clean));
+  versions.pop();
+  // 同じ正規検査窓で Cloud のみ再取得。E1 の検査番号と対象版数は増やさない。
+  versions[2].version = 1;
+  metrics = { versions: 1, checks: [{ version: 1, nodeSeconds: 0.001 }] };
+  versions.push({ ...versions[2], reviewRound: 4 });
+  assert.throws(() => read(clean));
+  assert.deepEqual(read({ ...clean, reviewRound: 4 }), result);
+  versions[3].local = { ...versions[2].local };
+  versions[2].local.rawRef = 'other-ref';
+  assert.throws(() => read({ ...clean, reviewRound: 4 }));
+  versions[2].local.rawRef = 'private-local';
+  assert.deepEqual(read({ ...clean, reviewRound: 4 }), result);
+  versions[3].local.turn = 'next-turn';
+  assert.throws(() => read({ ...clean, reviewRound: 4 }));
+  const next = structuredClone(clean);
+  next.input.reviews.local.rawRef = 'next-local';
+  next.result = finish(next.input);
+  assert.deepEqual(read({ ...next, reviewRound: 4 }), result);
+  const cross = structuredClone(next);
+  cross.input.reviews.cloud.rawRef = 'private-local';
+  cross.result = finish(cross.input);
+  assert.throws(() => read({ ...cross, reviewRound: 4 }));
+  delete versions[3].local;
+  assert.deepEqual(read({ ...clean, reviewRound: 4 }), result);
+  versions[2].local.exit = 1;
+  assert.throws(() => read({ ...clean, reviewRound: 4 }));
+  versions[2].local.exit = 0;
+  versions.pop();
+  metrics = undefined;
+  assert.deepEqual(read({ reviewRound: 3, input, result: finish(input) }, clean), result);
+  versions.reverse();
+  assert.throws(() => read(clean));
+  versions.reverse();
+  assert.equal(read().last, null);
+  for (const alter of [
+    copy => { copy.reviewRound = 1; },
+    copy => { copy.input.workId = 'another'; },
+    copy => { copy.result.findingSummary.reviewMode = 'four-source'; },
+    copy => { copy.input.work.start++; },
+    copy => { delete copy.input.reviews.cloud; },
+    copy => { copy.result.findingSummary.bySource['cloud-review']++; }
+  ]) {
+    const other = structuredClone(clean);
+    alter(other);
+    assert.throws(() => read(other));
+    assert.throws(() => read(clean, other));
+    assert.throws(() => read(other, clean));
+  }
+  input.reviews.local.findings.push({ severity: 'P2', cause: 'private-cause' });
+  input.reviews.local.count++;
+  const pending = saved();
+  assert.deepEqual(read(pending).issues, ['review-blocked']);
+  assert.equal(read(pending).last, null);
+  assert.throws(() => read(pending, clean));
+  input.reviews.cloud.rawRef = 'private-local';
+  assert.equal(read(saved()).last, null);
+
+  // 同じ原因が別原文で再発したら、前の修正で今回分を閉じない。
+  input.reviews.cloud.rawRef = 'private-cloud';
+  const prior = { ...pending.result.findingSummary.carryForward[0],
+    severity: 'P3', rawRef: 'old-local', targetId: versions[1].targetId };
+  input.reviews.previous = [prior];
+  input.findingDispositions = [{ finding: prior, action: 'fix', status: 'fixed', established: true,
+    requiresFix: true, requirement: 'contract', condition: 'case', impact: 'failure',
+    evidence: 'regression', decidedBy: 'lead', verifiedTargetId: targetId }];
+  assert.equal(read(saved()).last, null);
+  input.reviews.local.findings = [];
+  input.reviews.local.count = 0;
+  const corrected = read(saved());
+  assert.equal(corrected.last.outcome, 'justified');
+  assert.equal(corrected.last.carried, 1);
+  assert.equal(corrected.last.latest, 0);
+  assert.doesNotMatch(JSON.stringify(corrected), /private-|old-local/);
+
+  // 欄が存在すること自体が処置の判定を変える場合は、保存前の保留を消さない。
+  const decision = { ...input.findingDispositions[0], action: 'defer', status: 'non-blocking', requiresFix: false };
+  const current = { ...decision.finding, targetId, rawRef: 'private-local' };
+  input.reviews.previous = [];
+  input.reviews.local.findings = [{ severity: current.severity, cause: current.cause }];
+  input.reviews.local.count = 1;
+  input.findingDispositions = [{ ...decision, finding: current, verifiedTargetId: undefined }];
+  const live = { reviewRound: 3, input, result: finish(input) };
+  assert.deepEqual(read(live).issues, ['review-blocked']);
+  assert.throws(() => read(saved()));
+  delete input.findingDispositions[0].verifiedTargetId;
+  assert.equal(read(saved()).last.outcome, 'justified');
 });

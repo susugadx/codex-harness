@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { reviewModeOf, sameReviewMode, validId } from './work.mjs';
+import { finish, reviewModeOf, sameReviewMode, validId } from './work.mjs';
 import { sha256 } from './target.mjs';
 import { observationWorkKey, usageInput, modelInput, normalizeRecord } from './team-observation.mjs';
 import { projectLedger } from './work-observation.mjs';
@@ -7,6 +7,7 @@ import { reviewObservation } from './review-observation.mjs';
 
 const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const text = s => typeof s === 'string' && s.trim().length > 0;
+const saved = row => JSON.parse(JSON.stringify(row));
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 const check = ok => { if (!ok) throw new Error('conflicting work evidence'); };
 const roles = { qa: 'harness-qa', review: 'harness-reviewer', local: 'local-review' };
@@ -15,7 +16,6 @@ const roles = { qa: 'harness-qa', review: 'harness-reviewer', local: 'local-revi
 function uniqueRecords(rows, keyOf) {
   check(Array.isArray(rows));
   const records = new Map();
-  const saved = row => JSON.parse(JSON.stringify(row));
   for (const row of rows) {
     const key = keyOf(row);
     if (records.has(key)) check(isDeepStrictEqual(saved(records.get(key)), saved(row)));
@@ -156,7 +156,7 @@ function turnBindings() {
     // Codex ターンがある CI はモデル不明でも非 AI の試行ではない。
     else if (entry.role === 'ci') entry.model ??= null;
   }
-  return { bind, applyEvidence };
+  return { bind, applyEvidence, settingsFor: id => byTrial.get(id) };
 }
 
 function bindTrial(saved, role, targetId, ledger, supplements, external, original) {
@@ -317,6 +317,75 @@ function versionEvidence(versions, metrics, ledger, supplements, external, work,
   };
 }
 
+// Cloud だけの再取得で同じローカルターンが再掲されても、既知の実行条件を落とさない。
+function checkLocalReview(versions, external, settingsFor, reviews, { outcome, items }) {
+  const report = reviews?.local;
+  if (!report) return;
+  // 今回の実行と同じ原文を指す既知のターンは一意。Cloud だけ再取得した回では前者がない。
+  const locals = versions.map(v => v.local).filter(Boolean);
+  if (outcome !== 'blocked') {
+    for (const { rawRef, targetId } of locals) {
+      if (!text(rawRef)) continue;
+      check(rawRef !== reviews.cloud.rawRef);
+      for (const { finding } of items) {
+        if (finding.rawRef === rawRef) check(finding.source === 'local-review' && finding.targetId === targetId);
+      }
+    }
+  }
+  const references = locals.filter(row => text(report.rawRef) && row.rawRef === report.rawRef);
+  const local = versions.at(-1).local ?? references[0];
+  if (!local) return;
+  check(references.every(row => row.turn === local.turn));
+  const known = {};
+  for (const copy of [...locals.filter(v => v.turn === local.turn), report]) {
+    const { targetId, exit, model, effort, complete, readOk, fullInput, rawRef, incomplete, state } = copy;
+    attach(known, { targetId, exit, model, effort, complete, readOk, fullInput, rawRef, incomplete, state });
+  }
+  const trial = [...external.values()].find(a => a.turnEvidence === turnEvidence(local));
+  const settings = settingsFor(trial?.id);
+  if (settings) attach(known, { model: settings.model, effort: settings.effort });
+  // 期間計測用の running は、実行窓が欠けた後の終端証拠を取り消さない。
+  if (trial && trial.state !== 'running') attach(known, { state: trial.state });
+  if (outcome !== 'blocked') check((known.state == null || known.state === 'completed') && known.incomplete !== true);
+}
+
+// 2経路では親が最新の検査回と持ち越しを照合した保存一組だけを使う。
+// 過去の写しや部分取得から新しい終了判定を組み立てない。
+function currentReview(ledger, versions, records, external, settingsFor) {
+  const record = records[0];
+  check(record && versions.length);
+  const { reviewRound, input, result } = record;
+  const canonical = saved({ reviewRound, input, result });
+  for (const copy of records) {
+    check(sameReviewMode(copy?.input?.work, ledger) && sameReviewMode(copy?.result?.findingSummary, ledger));
+    check((copy.input.workId == null || copy.input.workId === ledger.workId) &&
+      isDeepStrictEqual(saved(copy), canonical));
+    // 欄の有無が判定に影響するため、各入力をそのまま照合する。
+    check(isDeepStrictEqual(saved(finish(copy.input)), canonical.result));
+  }
+
+  let previous;
+  for (const v of versions) {
+    check(integer(v.reviewRound) && v.reviewRound > 0);
+    if (previous) check(v.reviewRound > previous.reviewRound ||
+      isDeepStrictEqual(saved(v), saved(previous)));
+    previous = v;
+  }
+  check(reviewRound === previous.reviewRound && input?.targetId === previous.targetId);
+  check(isDeepStrictEqual(canonical.input.work, saved(ledger)));
+  const { outcome, bySource, items, sourceStatus } = canonical.result.findingSummary;
+  checkLocalReview(versions, external, settingsFor, input.reviews, canonical.result.findingSummary);
+  if (outcome === 'blocked') {
+    const issues = ['review-blocked'];
+    if (Object.values(sourceStatus).includes('unavailable')) issues.push('review-unavailable');
+    return { last: null, observed: null, issues };
+  }
+  const carried = items.filter(item => item.carried).length;
+  const last = { format: 'two-source', target: sha256(JSON.stringify([input.targetId])),
+    outcome, bySource, latest: items.length - carried, carried };
+  return { last, observed: null, issues: [] };
+}
+
 // 親の手元で、選択・照合済みの原本から一仕事分だけ投影する。CLI に渡すのは job のみ。
 function project(job, evidence, withheld) {
   const { project, workId } = job;
@@ -356,7 +425,7 @@ function project(job, evidence, withheld) {
   }
   const bound = { ...ledger, attempts: [...trials.values()] };
   const versions = bindTurns(evidence.versions ?? [], evidence.turnUsage);
-  const { bind, applyEvidence } = turnBindings();
+  const { bind, applyEvidence, settingsFor } = turnBindings();
   const issues = new Set();
   const snapshot = versionEvidence(versions, evidence.metrics, bound, supplements, external, work, bind, original, issues);
   if (!snapshot.formalVersions) issues.add('formal-targets-unavailable');
@@ -383,6 +452,16 @@ function project(job, evidence, withheld) {
   for (const entry of supplements.values()) applyEvidence(entry);
   // 実行の確認区間と利用量の被覆は独立。終了の追補だけで旧イベント列の欠測を解消しない。
   for (const [id, entry] of external) applyEvidence(entry, original.get(id));
+
+  // 計測窓が欠けた試行を除く前に、照合済みの実行条件を使う。
+  // 元の担当名と確認済みの対象を親の照合だけに使う。出力の ledger は許可列のまま。
+  const attempts = job.ledger.attempts.map(({ id, agent }) => ({ ...trials.get(id), agent }));
+  const records = evidence.reviews ?? [];
+  check(Array.isArray(records));
+  const review = ledger.reviewMode === 'two-source' && records.length
+    ? currentReview(job.ledger, evidence.versions ?? [], records, external, settingsFor)
+    : reviewObservation(work, { ...bound, attempts }, records, versions);
+
 
   // 窓が欠けて集計対象から外す試行も、保存済みのターンとの照合には含める。
   const keys = [...supplements.values(), ...external.values()].map(a => a.turnEvidence).filter(k => k != null);
@@ -450,9 +529,6 @@ function project(job, evidence, withheld) {
   if (result.quality?.followupMs == null) issues.add('followup-unavailable');
   // CLI と同じ構造・列挙値・試行窓の検証を投影の返却前に行う。計測は行わない。
   normalizeRecord({ project, work: ledger, measurement: result });
-  // 元の担当名と確認済みの対象を親の照合だけに使う。出力の ledger は許可列のまま。
-  const attempts = job.ledger.attempts.map(({ id, agent }) => ({ ...trials.get(id), agent }));
-  const review = reviewObservation(work, { ...bound, attempts }, evidence.reviews ?? [], versions);
   return { job: result, snapshot: { work, reviewMode: reviewModeOf(ledger), ...snapshot, review, issues: [...issues] } };
 }
 

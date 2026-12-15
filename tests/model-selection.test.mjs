@@ -12,24 +12,30 @@ const probe = {
 };
 const hard = { role: 'worker', difficulty: 'hard', environment: 'desktop-1' };
 
-test('確認済みの同じ実行環境でだけ Astra 6.3 を候補にする', () => {
+test('難題は初回も環境更新後も Astra 6.3 High を選び、照合状態を区別する', () => {
   for (const role of ['worker', 'explorer']) {
-    const request = { ...hard, role, probe };
-    assert.deepEqual(agentRecommendation(request), { ...candidate, probeStatus: 'verified' });
-    assert.deepEqual(agentRecommendation({ ...request, environment: 'desktop-2' }),
-      { model: 'gpt-6.2-astra', effort: 'high', probeStatus: 'unobserved' });
+    const request = { ...hard, role };
+    for (const priorRole of ['worker', 'explorer']) {
+      const record = { ...probe, request: { ...probe.request, role: priorRole } };
+      assert.deepEqual(agentRecommendation({ ...request, probe: record }), { ...candidate, probeStatus: 'verified' });
+    }
+    for (const record of [undefined, { environment: hard.environment, availability: 'selectable' },
+      { ...probe, environment: 'old' }, { environment: 'old', availability: 'unsupported' }]) {
+      assert.deepEqual(agentRecommendation({ ...request, probe: record }), { ...candidate, probeStatus: 'unobserved' });
+    }
+    assert.deepEqual(agentRecommendation({ ...request, probe: { environment: hard.environment, availability: 'unsupported' } }),
+      { model: 'gpt-6.2-astra', effort: 'high', probeStatus: 'unsupported' });
   }
-  assert.equal(agentRecommendation({ ...hard, probe: { environment: probe.environment, availability: 'unsupported' } }).model, 'gpt-6.2-astra');
-  assert.equal(agentRecommendation({ ...hard }).probeStatus, 'unobserved');
-  const listedOnly = { environment: probe.environment, availability: 'selectable' };
-  assert.deepEqual(agentRecommendation({ ...hard, probe: listedOnly }),
-    { model: 'gpt-6.2-astra', effort: 'high', probeStatus: 'unobserved' });
 });
 
 test('候補一覧・要求・起動・保存・成果受入の違いを保持して保留する', () => {
   for (const [override, expected] of [
     [{ availability: 'blocked' }, 'blocked'],
     [{ request: null }, 'unverified'],
+    [{ request: { ...probe.request, role: 'parent' } }, 'unverified'],
+    [{ request: { ...probe.request, role: 'worker', model: 'gpt-6.2-astra' } }, 'unverified'],
+    [{ request: { ...probe.request, role: 'worker', effort: 'medium' } }, 'unverified'],
+    [{ request: { ...probe.request, role: 'worker' }, saved: null }, 'missing-turn'],
     [{ launch: { state: 'failed', attempt: 'probe-1' } }, 'launch-failed'],
     [{ availability: undefined, launch: { state: 'failed', attempt: 'probe-1' } }, 'launch-failed'],
     [{ availability: 'unsupported' }, 'mismatch'],
@@ -45,7 +51,9 @@ test('候補一覧・要求・起動・保存・成果受入の違いを保持�
     [{ launch: { ...probe.launch, model: 'gpt-6.2-astra' } }, 'mismatch'],
   ]) {
     assert.equal(astraProbeStatus(probe.environment, { ...probe, ...override }), expected);
-    assert.deepEqual(agentRecommendation({ ...hard, probe: { ...probe, ...override } }), { model: null, reason: expected });
+    for (const role of ['worker', 'explorer']) {
+      assert.deepEqual(agentRecommendation({ ...hard, role, probe: { ...probe, ...override } }), { model: null, reason: expected });
+    }
   }
 });
 

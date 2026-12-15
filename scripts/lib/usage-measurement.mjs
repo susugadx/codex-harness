@@ -334,10 +334,6 @@ function compareExclusiveOverlaps(groups, reportWindows) {
   }
 }
 
-const validOwner = s => s.validMetadata &&
-  (s.usage.mode !== 'events' || s.usage.completeThrough === undefined ||
-    (time(s.usage.completeThrough) && s.usage.completeThrough >= s.run.started));
-
 function reportWindow(owner, r, period, cutoffs, index) {
   if (!owner) {
     r.observed = null;
@@ -363,7 +359,7 @@ function reportWindow(owner, r, period, cutoffs, index) {
     if (usage.mode === 'events') {
       if (usage.completeThrough === undefined) {
         if (run.ended === null) reason(r, 'missing_coverage');
-      } else if (!time(usage.completeThrough) || usage.completeThrough < run.started) {
+      } else if (!owner.valid) {
         r.observed = null; reason(r, 'invalid_coverage');
       } else if (end > usage.completeThrough || (instant && end === usage.completeThrough)) {
         reason(r, 'incomplete_coverage');
@@ -382,7 +378,10 @@ function observationOwner(run) {
   const hasRows = Array.isArray(input?.rows);
   const validMetadata = hasRows && sources.has(usage.source) && scopes.has(usage.scope) &&
     modes.has(usage.mode) && typeof usage.complete === 'boolean';
-  return { run: { started: run.started, ended: run.ended }, usage, validMetadata, hasRows,
+  // 取得上限の形式と開始時刻は準備時に確定し、各集計窓の終端とは別に照合する。
+  const valid = validMetadata && (usage.mode !== 'events' || usage.completeThrough === undefined ||
+    (time(usage.completeThrough) && usage.completeThrough >= run.started));
+  return { run: { started: run.started, ended: run.ended }, usage, validMetadata, valid, hasRows,
     copies: [], canonical: new Set(), variants: [], badIds: new Set(), reasons: [] };
 }
 
@@ -411,11 +410,11 @@ function assessRow(owner, row) {
 
 // Prepare allocation only after every supplying owner and its original row
 // qualify. The shared readings do not certify additional endpoints in a stream.
-function resolveOwnership(states, origins, ownerValid, rowValidity) {
+function resolveOwnership(states, origins, rowValidity) {
   for (const [id, origin] of origins) {
     if (origin.conflict || (origin.indexes.size === 1 && !origin.completed)) continue;
     const owners = [...origin.indexes].map(index => states[index]);
-    if (!owners.every(owner => ownerValid.get(owner) && rowValidity.get(owner).get(id) &&
+    if (!owners.every(owner => owner?.valid && rowValidity.get(owner).get(id) &&
         (owner.usage.scope === 'exclusive' || owner.usage.scope === 'inclusive')) ||
         owners.filter(owner => owner.usage.scope === 'exclusive').length !== 1) continue;
     origin.assignable = true;
@@ -434,7 +433,7 @@ function resolveOwnership(states, origins, ownerValid, rowValidity) {
 
 // Register IDs before qualification. Copies may complete optional subcounts
 // only when both primary counters, timestamps and interval semantics agree.
-function readOrigins(runs, states, ownerValid) {
+function readOrigins(runs, states) {
   const origins = new Map();
   runs.forEach((run, index) => {
     const owner = states[index], usage = run?.usage;
@@ -458,7 +457,7 @@ function readOrigins(runs, states, ownerValid) {
       if (origin.copies.length && (!signature || signature !== origin.signature)) origin.conflict = true;
       // A declared interval has a position even if its counters are
       // missing. A stand-alone point still requires a measured value.
-      if (copy.generation && ownerValid.get(owner) && (copy.inRun || copy.endpoints.length ||
+      if (copy.generation && owner?.valid && (copy.inRun || copy.endpoints.length ||
           (copy.sameGeneration === true && copy.positioned))) origin.keys.add(copy.generation);
       if (origin.keys.size > 1) origin.conflict = true;
       // Compare the declared position without the measured amounts.
@@ -467,7 +466,7 @@ function readOrigins(runs, states, ownerValid) {
       origin.position ??= position;
       if (position !== origin.position) origin.misplaced = true;
       copy.origin = origin;
-      if (copy.endpoints?.length && ownerValid.get(owner)) {
+      if (copy.endpoints?.length && owner?.valid) {
         (origin.readings ??= new Set()).add(signature);
       }
       origin.copies.push({ owner, copy });
@@ -502,13 +501,13 @@ function trialClaims(owner, witnesses) {
 // A missing clock leaves the rest of this trial in doubt. An uncertain
 // generation is never proof that two claims refer to distinct counters.
 // No numeric validation or successful allocation can withdraw a claim.
-function prepareClaims(owners, ownerValid) {
+function prepareClaims(owners) {
   const all = [], byKey = new Map(), disputed = new Set();
   for (const owner of owners) {
     if (owner.usage?.mode !== 'cumulative') continue;
     const witnesses = [], ranges = [];
     owner.coverage = trialClaims(owner, witnesses);
-    if (!ownerValid.get(owner)) continue;
+    if (!owner.valid) continue;
     for (const { id, from, to, sameGeneration, origin, keys } of owner.coverage) {
       if (!id) continue;
       const start = Math.max(owner.run.started, from ?? -Infinity);
@@ -737,9 +736,9 @@ function checkLocal(owner, originals, disputed, bad) {
 
 // Only a direct key authenticates a reading across trials. A refuted
 // interval cannot lend either of its values to a remote generation.
-function checkCounters(owners, ownerValid, disputed) {
+function checkCounters(owners, disputed) {
   const bad = new Set(disputed);
-  const counters = owners.filter(owner => ownerValid.get(owner) && owner.usage.mode === 'cumulative');
+  const counters = owners.filter(owner => owner.valid && owner.usage.mode === 'cumulative');
   const generations = new Map(), originals = new Map();
   const anchors = indexReadings(counters);
   checkAnchors(anchors);
@@ -765,9 +764,8 @@ function checkCounters(owners, ownerValid, disputed) {
 function prepareOwners(runs) {
   const states = runs.map(observationOwner);
   const owners = states.filter(Boolean);
-  const ownerValid = new Map(owners.map(owner => [owner, validOwner(owner)]));
-  const origins = readOrigins(runs, states, ownerValid);
-  const { counters, disputed } = prepareClaims(owners, ownerValid);
+  const origins = readOrigins(runs, states);
+  const { counters, disputed } = prepareClaims(owners);
   const rowValidity = new Map();
   for (const owner of owners) {
     const valid = new Map();
@@ -775,20 +773,20 @@ function prepareOwners(runs) {
       row.assessment = assessRow(owner, row);
       if (owner.canonical.has(row)) {
         const { outsideRun, outsideCoverage, issue } = row.assessment;
-        valid.set(row.id, ownerValid.get(owner) && !outsideRun && !outsideCoverage && !issue);
+        valid.set(row.id, owner.valid && !outsideRun && !outsideCoverage && !issue);
       }
     }
     rowValidity.set(owner, valid);
   }
-  resolveOwnership(states, origins, ownerValid, rowValidity);
-  const mismatchIds = checkCounters(owners, ownerValid, disputed);
+  resolveOwnership(states, origins, rowValidity);
+  const mismatchIds = checkCounters(owners, disputed);
   for (const [id, origin] of origins) {
     if (origin.conflict || (origin.indexes.size > 1 && !time(origin.row?.pointAt) &&
         (!origin.assignable || mismatchIds.has(id)))) {
       quarantine([...origin.indexes].map(i => states[i]), id, 'conflicting_id');
     }
   }
-  return { states, ownerValid, mismatchIds, counters };
+  return { states, mismatchIds, counters };
 }
 
 function validateWindow(count, period, cutoffs) {
@@ -797,7 +795,7 @@ function validateWindow(count, period, cutoffs) {
       Array.from(cutoffs).some(value => value !== null && !time(value))))) throw new TypeError('invalid_measurement_input');
 }
 
-function measurePrepared({ states, ownerValid, mismatchIds, counters }, period, cutoffs) {
+function measurePrepared({ states, mismatchIds, counters }, period, cutoffs) {
   const results = states.map(() => result());
   const windows = new Map();
   states.forEach((owner, i) => windows.set(owner, reportWindow(owner, results[i], period, cutoffs, i)));
@@ -832,7 +830,7 @@ function measurePrepared({ states, ownerValid, mismatchIds, counters }, period, 
       const { counts: counters, issue, outsideRun, outsideCoverage } = row.assessment;
       if (outsideRun) { reason(r, 'outside_run'); continue; }
       if (outsideCoverage) { reason(r, 'outside_coverage'); continue; }
-      let usable = usage.scope === 'exclusive' && ownerValid.get(s) && s.canonical.has(row) && !window.badIds.has(row.id);
+      let usable = usage.scope === 'exclusive' && s.valid && s.canonical.has(row) && !window.badIds.has(row.id);
       if (event) {
         if (instant ? row.at !== run.started : row.at < start || row.at >= end) continue;
       } else {

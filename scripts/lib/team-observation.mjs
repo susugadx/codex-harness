@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ledgerRoles, retrospective, reviewModeOf, validId } from './work.mjs';
+import { digest } from './work-trials.mjs';
 import { measureUsage, prepareUsage } from './usage-measurement.mjs';
 
-const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 const quantity = value => {
   if (value === undefined || value === null) return null;

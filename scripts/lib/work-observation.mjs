@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
-import { validStart } from './work-trials.mjs';
+import { digest, validStart } from './work-trials.mjs';
 import { observationWorkKey, observeTeam } from './team-observation.mjs';
 
 const day = 86_400_000;
@@ -24,7 +24,7 @@ export function projectLedger(work) {
     }
     // 従来の観測と同じく、未確認の対象値は渡さず照合済みの追補を使う。
     const trial = { id, role, kind, state, started, ended };
-    if (typeof targetId === 'string' && /^[a-f0-9]{64}$/.test(targetId)) trial.targetId = targetId;
+    if (digest(targetId)) trial.targetId = targetId;
     return trial;
   }) };
 }

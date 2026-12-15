@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { finish, reviewModeOf, sameReviewMode, validId } from './work.mjs';
+import { digest } from './work-trials.mjs';
 import { sha256 } from './target.mjs';
 import { observationWorkKey, usageInput, modelInput, normalizeRecord } from './team-observation.mjs';
 import { projectLedger } from './work-observation.mjs';
 import { reviewObservation } from './review-observation.mjs';
 
-const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const text = s => typeof s === 'string' && s.trim().length > 0;
 const saved = row => JSON.parse(JSON.stringify(row));
 const integer = n => Number.isSafeInteger(n) && n >= 0;

@@ -612,7 +612,17 @@ test('same-HEAD pending copies with restored cause remain one unsettled finding'
   assert.ok(result.issues.includes('review-position-conflict'));
   assert.equal(result.observed.items[0].source, null);
   old.finding.cause = 'different';
-  assert.ok(review(gate).issues.includes('review-position-conflict'));
+  const reversed = structuredClone(gate);
+  reversed.result.findingSummary.items.reverse();
+  const earlier = record([old], targetId, true);
+  for (const copy of [gate, reversed]) {
+    const pending = review(copy);
+    assert.deepEqual(pending, result);
+    assert.equal(pending.observed.items[0].firstSeenCarried, false);
+    assert.equal(pending.observed.items[0].action, null);
+    assert.deepEqual(review(copy, structuredClone(copy)), pending);
+    assert.equal(review(earlier, copy).observed.items[0].firstSeenCarried, true);
+  }
 });
 
 test('unlocated local copies hold conflicting origins while unrelated events remain visible', () => {

@@ -209,7 +209,7 @@ export function reviewObservation(work, ledger, records, versions = []) {
         item.status === (item.action === 'fix' ? 'fixed' : 'non-blocking') : blocked);
       if (item.resolved) resolved[item.action]++;
       history.set(key, { origin, details, source: f.source, action: item.resolved ? item.action : null,
-        firstSeenCarried: prior?.firstSeenCarried ?? item.carried });
+        firstSeenCarried: prior?.firstSeenCarried });
     }
     for (const source of sources) {
       const n = bySource[source];
@@ -222,7 +222,12 @@ export function reviewObservation(work, ledger, records, versions = []) {
       summary.nonBlocking === resolved.refute + resolved.defer + resolved.accept + resolved.duplicate);
     if (record.localFindingCount != null && current['local-review'] !== null)
       check(record.localFindingCount === current['local-review']);
-    const carried = [...positions.values()].filter(Boolean).length;
+    // 初出はその検査結果内の全写しをまとめて決め、以前の検査結果での初出は保つ。
+    let carried = 0;
+    for (const [key, carriedOnly] of positions) {
+      history.get(key).firstSeenCarried ??= carriedOnly;
+      if (carriedOnly) carried++;
+    }
     available = { format: 'four-source', target: sha256(JSON.stringify([targetId])), outcome, bySource: current,
       latest: Object.values(current).includes(null) ? null : positions.size - carried, carried };
     if (rank === last) latest = available;

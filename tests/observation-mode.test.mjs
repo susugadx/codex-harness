@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { runObservation } from './helpers/observation-cli.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { externalReviews } from './helpers/review-input.mjs';
 import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
@@ -12,7 +11,6 @@ import { projectWorkBatch } from '../scripts/lib/work-evidence.mjs';
 const project = sha256('project'), targetId = sha256('target');
 const batch = { schemaVersion: 1, scopeId: sha256('scope'), inventoryComplete: true, period: { start: 10, end: 60 } };
 const oldRoles = ['harness-qa', 'harness-reviewer'];
-const cli = fileURLToPath(new URL('../scripts/observe-team.mjs', import.meta.url));
 
 function job(workId, marker = {}, start = 10) {
   return {
@@ -33,8 +31,7 @@ function direct({ project, ledger, workId, ...measurement }) {
 
 function read(jobs, fromWork = true) {
   const input = fromWork ? { ...batch, jobs } : { ...batch, records: jobs.map(direct) };
-  return spawnSync(process.execPath, [cli, ...(fromWork ? ['--from-work'] : [])],
-    { input: JSON.stringify(input), encoding: 'utf8' });
+  return runObservation(input, fromWork ? ['--from-work'] : []);
 }
 
 test('両CLIと親の投影は明示方式を保持し、役の欠落から方式を判定しない', () => {

@@ -4,16 +4,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runObservation } from './helpers/observation-cli.mjs';
 import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { observeWorkRecords, projectLedger } from '../scripts/lib/work-observation.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/observe-team.mjs', import.meta.url));
-const run = (data, args = ['--from-work']) => spawnSync(process.execPath, [cli, ...args], {
-  input: typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data), encoding: 'utf8',
-});
 const project = sha256('project');
 const targetId = sha256('target');
 const end = Date.parse('2026-12-16T06:00:00+09:00');
@@ -51,8 +47,8 @@ test('selected ledger projection and CLI preserve v1 keys, evidence, and private
   const { project, workId, ledger, ...measurement } = entry;
   const original = { schemaVersion: 1, scopeId: batch().scopeId, period: { start, end },
     records: [{ project, work: ledger, measurement }], inventoryComplete: true };
-  const standard = run(original, []);
-  const projected = run(batch({ ...entry, ledger: work }, entry));
+  const standard = runObservation(original);
+  const projected = runObservation(batch({ ...entry, ledger: work }, entry), ['--from-work']);
   assert.equal(standard.status, 0, standard.stderr);
   assert.equal(projected.status, 0, projected.stderr);
   assert.doesNotMatch(projected.stdout, /private|dependsOn|writes|budget/);
@@ -247,15 +243,15 @@ test('ambiguous or malformed inputs fail closed, without disclosing the original
   ]) assert.throws(() => observeWorkRecords(invalid));
   const valid = JSON.stringify(batch(item));
   const padded = valid.padEnd(2 * 1024 * 1024);
-  assert.equal(run(padded).status, 0);
+  assert.equal(runObservation(padded, ['--from-work']).status, 0);
   for (const input of [batch({ ...item, workId: 'other' }), Buffer.from([0xff]), padded + ' ']) {
-    const result = run(input);
+    const result = runObservation(input, ['--from-work']);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
     assert.equal(result.stderr.trim(), 'Invalid team observation input. See docs/team-observation.md.');
   }
-  assert.equal(run(batch(item), ['--from-work', 'private-path']).status, 2);
-  assert.equal(run({ ...batch(item), period: { start, end }, records: [] }, []).status, 2);
+  assert.equal(runObservation(batch(item), ['--from-work', 'private-path']).status, 2);
+  assert.equal(runObservation({ ...batch(item), period: { start, end }, records: [] }).status, 2);
 });
 
 test('documented projection hides malformed ledger contents and feeds normal records to the CLI', t => {
@@ -273,7 +269,7 @@ test('documented projection hides malformed ledger contents and feeds normal rec
   updateLedger(dir, () => ledger);
   const ok = project();
   assert.equal(ok.status, 0);
-  assert.equal(JSON.parse(run(ok.stdout).stdout).usage.observed.total, 120);
+  assert.equal(JSON.parse(runObservation(ok.stdout, ['--from-work']).stdout).usage.observed.total, 120);
   writeFileSync(join(dir, 'work.json'), 'PRIVATE-BROKEN-LEDGER');
   const bad = project();
   assert.equal(bad.status, 2);

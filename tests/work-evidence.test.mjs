@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { runObservation } from './helpers/observation-cli.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeWorkRecords } from '../scripts/lib/work-observation.mjs';
 import { projectWorkBatch } from '../scripts/lib/work-evidence.mjs';
@@ -36,8 +35,7 @@ test('confirmed turn records feed the actual CLI once, without raw identifiers o
   const selected = projectWork(evidence(), { ...job, inventoryComplete: true });
   assert.doesNotMatch(JSON.stringify(selected), /private-|response_id|thread_id|turn_id/);
   const input = { ...batch(selected.job), inventoryComplete: true };
-  const cli = fileURLToPath(new URL('../scripts/observe-team.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [cli, '--from-work'], { input: JSON.stringify(input), encoding: 'utf8' });
+  const run = runObservation(input, ['--from-work']);
   assert.equal(run.status, 0, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.deepEqual(report, JSON.parse(JSON.stringify(observeWorkRecords(input))));

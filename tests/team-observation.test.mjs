@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { runObservation } from './helpers/observation-cli.mjs';
 import { newWork, reserve, settle } from '../scripts/lib/work.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 
 const key = text => createHash('sha256').update(text).digest('hex');
 const supportTarget = key('fixed-target');
-const cli = fileURLToPath(new URL('../scripts/observe-team.mjs', import.meta.url));
 const window = { start: 100, end: 200 };
 const counts = (input, cachedInput, output) => ({ input, cachedInput, output, reasoning: null });
 
@@ -178,11 +176,11 @@ test('CLI output and rejection discard unapproved raw fields, IDs, and errors', 
   const record = makeRecord('opaque-credential-do-not-print');
   record.work.attempts[0].notes = 'PRIVATE-TRANSCRIPT';
   record.measurement.attempts[0].usage.originPath = 'C:\\Private\\Session';
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const result = runObservation(input([record]));
   assert.equal(result.status, 0);
   assert.equal(JSON.parse(result.stdout).usage.total.total, 120);
   assert.doesNotMatch(result.stdout, /PRIVATE-TRANSCRIPT|Private|credential|team-lead/);
-  const rejected = spawnSync(process.execPath, [cli], { input: '{"secret":"PRIVATE-TRANSCRIPT"', encoding: 'utf8' });
+  const rejected = runObservation('{"secret":"PRIVATE-TRANSCRIPT"');
   assert.equal(rejected.status, 2);
   assert.equal(rejected.stdout, '');
   assert.doesNotMatch(rejected.stderr, /PRIVATE-TRANSCRIPT/);
@@ -293,7 +291,7 @@ test('only explicitly evidenced non-AI CI is excluded from conditions and model 
 test('invalid token values fail closed at the CLI as distinct from unknown optional counts', () => {
   const record = makeRecord();
   record.measurement.attempts[0].usage.rows[0].counts.cachedInput = -1;
-  const rejected = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const rejected = runObservation(input([record]));
   assert.equal(rejected.status, 2);
   assert.equal(rejected.stdout, '');
 });
@@ -401,7 +399,7 @@ test('the CLI retains the sole exclusive child and its provenance when the paren
   const [parent, child] = record.measurement.attempts;
   parent.usage.scope = 'inclusive';
   child.usage.rows = structuredClone(parent.usage.rows);
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const result = runObservation(input([record]));
   assert.equal(result.status, 0);
   const report = JSON.parse(result.stdout);
   assert.equal(report.usage.total, null);
@@ -499,7 +497,7 @@ test('a damaged copy of an identifiable original also quarantines its valid owne
 test('malformed acceptance times are rejected instead of silently excluding observed work', () => {
   const record = makeRecord();
   record.measurement.acceptedAt = '145';
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const result = runObservation(input([record]));
   assert.equal(result.status, 2);
   assert.equal(result.stdout, '');
 });
@@ -698,7 +696,7 @@ test('an invalid comparison arm is rejected and partial execution conditions ret
   assert.equal(result.usage.byModel.unknown, undefined);
   assert.equal(result.works[0].trials[0].speed, null);
   record.measurement.arm = 'b';
-  const invalid = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const invalid = runObservation(input([record]));
   assert.equal(invalid.status, 2);
   assert.equal(invalid.stdout, '');
 });
@@ -914,7 +912,7 @@ test('known classification errors fail closed while omitted fields stay unknown'
   delete record.measurement.difficulty;
   assert.equal(observeTeam(input([record])).works[0].difficulty, null);
   record.measurement.difficulty = 'specifed';
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const result = runObservation(input([record]));
   assert.equal(result.status, 2);
   assert.equal(result.stdout, '');
 });
@@ -1190,8 +1188,7 @@ test('malformed quality input is rejected and omitted quality is missing', () =>
   const evaluate = () => ({ ...input(records), comparison: plan });
   for (const value of ['failed', null, [], false]) {
     records[1].measurement.quality = value;
-    const result = spawnSync(process.execPath, [cli],
-      { input: JSON.stringify(evaluate()), encoding: 'utf8' });
+    const result = runObservation(evaluate());
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
     assert.doesNotMatch(result.stderr, /failed|quality observation/);
@@ -1523,8 +1520,7 @@ test('CLI preserves missing cumulative snapshots for period-specific measurement
       { id: key('unknown-end'), from: 138, before: counts(8, 1, 4), sameGeneration: true },
     ],
   };
-  const evaluate = () => spawnSync(process.execPath, [cli],
-    { input: JSON.stringify(input([record], { start: 110, end: 135 })), encoding: 'utf8' });
+  const evaluate = () => runObservation(input([record], { start: 110, end: 135 }));
   const outside = evaluate();
   assert.equal(outside.status, 0);
   const observed = JSON.parse(outside.stdout);
@@ -1807,7 +1803,7 @@ test('an explicit CI model verification failure cannot count as absence of a mod
     assert.equal(result.usage.byModel['non-ai-ci'], undefined);
   }
   ci.verified = 'false';
-  const invalid = spawnSync(process.execPath, [cli], { input: JSON.stringify(evaluate()), encoding: 'utf8' });
+  const invalid = runObservation(evaluate());
   assert.equal(invalid.status, 2);
   assert.equal(invalid.stdout, '');
 });
@@ -1872,7 +1868,7 @@ test('CLI uses authorized generation keys for cumulative overlaps without exposi
   writeUsage(first, 'first', 105, 125, 0, 20, generation);
   writeUsage(second, 'second', 120, 140, 15, 35, generation);
   const execute = () => {
-    const value = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([first, second])), encoding: 'utf8' });
+    const value = runObservation(input([first, second]));
     assert.equal(value.status, 0, value.stderr);
     assert.ok(!value.stdout.includes(generation));
     return JSON.parse(value.stdout).usage;
@@ -1892,7 +1888,7 @@ test('CLI rejects a non-boolean generation flag on a partially dated row', () =>
       { id: key('counter-full'), from: 105, to: 140, sameGeneration: true, before: counts(0, 0, 0), after: counts(30, 0, 0) },
       { id: key('counter-uncertain'), from: 120, sameGeneration: 'true', before: counts(15, 0, 0) },
     ] };
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+  const result = runObservation(input([record]));
   assert.equal(result.status, 2);
   assert.equal(result.stdout, '');
 });
@@ -1912,7 +1908,7 @@ test('CLI preserves an omitted continuity flag without inventing a reset', () =>
     ],
   };
   const observe = () => {
-    const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(input([record])), encoding: 'utf8' });
+    const result = runObservation(input([record]));
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout).usage;
   };
@@ -1998,7 +1994,7 @@ test('CLI separates trend strata, unknown inputs, isolated runs and incomplete s
   const legacy = operational('legacy');
   delete legacy.measurement;
   const data = { ...input([a, b, c, excluded, registration, other, legacy]), inventoryComplete: false };
-  const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(data), encoding: 'utf8' });
+  const result = runObservation(data);
   assert.equal(result.status, 0);
   const report = JSON.parse(result.stdout);
   assert.equal(report.comparison, null);
@@ -2048,7 +2044,7 @@ test('counter conflicts cannot release overlapping claims into daily, accepted o
   const independent = operational('separate', 8, 1);
   const check = records => {
     const data = input([...records, independent]);
-    const result = spawnSync(process.execPath, [cli], { input: JSON.stringify(data), encoding: 'utf8' });
+    const result = runObservation(data);
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.usage.total, null);
@@ -2148,9 +2144,7 @@ test('recorded outcomes appear on their own day without recharging earlier attem
   const weekly = day(100, 410);
   assert.equal(weekly.usage.total.total, 120);
   assert.deepEqual(weekly.trends.cohorts[0].outcomes, { accepted: 1 });
-  const cliResult = spawnSync(process.execPath, [cli], {
-    input: JSON.stringify(input([job], { start: 200, end: 300 })), encoding: 'utf8',
-  });
+  const cliResult = runObservation(input([job], { start: 200, end: 300 }));
   assert.equal(cliResult.status, 0);
   assert.deepEqual(JSON.parse(cliResult.stdout), only);
 });

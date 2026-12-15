@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  fixture, get, investigator, policy, put, qa, readState, rejected, repository, reviewer,
+  advisor, fixture, get, investigator, policy, put, qa, readState, rejected, repository, reviewer,
   roleText, run, skill, snapshot, stateFile, succeeded, windows, worker,
 } from './helpers/distribution.mjs';
 
-test('two-role installation upgrades to four and restores exact previous bytes', (t) => {
+test('two-role installation upgrades to five and restores exact previous bytes', (t) => {
   const f = fixture(t);
   f.manifest.version = '0.2.0';
   f.save();
@@ -31,12 +31,12 @@ test('two-role installation upgrades to four and restores exact previous bytes',
   assert.deepEqual(snapshot(f.destination), before);
   rmSync(path.join(f.destination, worker));
   const plan = succeeded(run(f));
-  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 4);
-  assert.deepEqual(succeeded(run(f, ['-Mode', 'Verify'])).roleFiles.sort(), [investigator, qa, reviewer, worker]);
-  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 4);
+  assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 5);
+  assert.deepEqual(succeeded(run(f, ['-Mode', 'Verify'])).roleFiles.sort(), [advisor, investigator, qa, reviewer, worker]);
+  assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 5);
   assert.equal(get(f.destination, qa), old);
   assert.equal(get(f.destination, reviewer), roleText('harness-reviewer'));
-  for (const file of [worker, investigator]) assert.equal(existsSync(path.join(f.destination, file)), false);
+  for (const file of [worker, investigator, advisor]) assert.equal(existsSync(path.join(f.destination, file)), false);
 });
 
 test('initial conflicts permit zero writes and Apply checks prior plan digest for source and destination drift', (t) => {

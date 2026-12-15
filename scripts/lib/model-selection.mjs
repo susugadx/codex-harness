@@ -21,7 +21,7 @@ export function astraProbeStatus(environment, probe) {
     return probe.availability === 'unsupported' ? 'unsupported' : 'unobserved';
   }
   const isCandidate = value => value?.model === newerAstra && value.effort === 'high';
-  if (!isCandidate(request) || request.role !== 'explorer' || !validId(request.attempt)) return 'unverified';
+  if (!isCandidate(request) || !astraRoles.includes(request.role) || !validId(request.attempt)) return 'unverified';
   if (!launch || !validId(launch.attempt)) return 'unverified';
   if (launch.attempt !== request.attempt) return 'mismatch';
   if (launch.state === 'failed') return 'launch-failed';
@@ -55,5 +55,5 @@ export function agentRecommendation({ role, difficulty, environment, probe, pare
 
   const status = astraProbeStatus(environment, probe);
   if (!['verified', 'unsupported', 'unobserved'].includes(status)) return { model: null, reason: status };
-  return { model: status === 'verified' ? newerAstra : priorAstra, effort: 'high', probeStatus: status };
+  return { model: status === 'unsupported' ? priorAstra : newerAstra, effort: 'high', probeStatus: status };
 }

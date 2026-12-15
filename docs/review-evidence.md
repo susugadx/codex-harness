@@ -30,10 +30,16 @@ const input = {
   findingDispositions: []
 };
 const pending = finish(input);
-const refs = pending.findingSummary.items.map(item => item.finding);
-// refs の各要素を処置の finding に採用。確認済みの写しは確認時に保存しておく。
+// 原文と照合した時点で各 finding とその理由を一緒に保存する。
+// 必要な追補を確認した後、保存した組を順序にかかわらずそのまま渡す。
 const result = finish({ ...input, findingDispositions: savedDecisions });
 ```
+
+### 所見と理由の対応
+
+原文内の `number` は1始まりで、別の原文にも同じ番号がある。`items` や `carryForward` の並びは処置の記録順とは限らない。原文の対象・経路・`rawRef`・番号・内容を確かめ、`finding` 全体を理由・実験・正常対照と一組で保存する。配列の添字や原因名で別表の理由を割り当てない。持ち越しや再集計でも組を保ち、追補は確認時の写しを使う。
+
+例えば旧版の修正と今回の見送りがどちらも第1所見なら、[順序を入れ替えた例](../tests/review-mode.test.mjs)のように、各原文に対応する処置を結果の `items` で確かめる。`finish` は参照と追補の一致を検査する。初めから別件の理由を付けて追補まで作ると、自由記述の誤りは検出できない。件数や終了判定が同じでも、対応が不明なら `outstanding` に残す。訂正時は元記録を保持し、原文ごとの新旧対応、根拠、必要な再確認と再判定の結果を別に残す。
 
 ## 検査入力
 

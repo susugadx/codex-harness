@@ -644,6 +644,37 @@ test('重大所見を修正したときは両原文と別対象での修正証�
   }
 });
 
+test('同じ第1所見でも持ち越しの修正と今回の見送りを原文ごとに照合する', () => {
+  const input = evidence();
+  const old = { ...pairRefs('P2').local, targetId: '5'.repeat(64), rawRef: 'old-local', cause: 'lost-name' };
+  input.reviews.previous = [old];
+  const current = pairRefs('P2').local;
+  Object.assign(input.reviews.local, { count: 1, findings: [{ severity: 'P2', cause: current.cause }] });
+  const fix = { ...rationale, finding: old, action: 'fix', status: 'fixed', established: true,
+    requiresFix: true, verifiedTargetId: targetId, condition: 'Valid name', impact: 'Name lost',
+    remainingImpact: 'Name retained', evidence: 'Import and reload' };
+  const defer = { ...rationale, finding: current, action: 'defer', status: 'non-blocking',
+    established: true, requiresFix: false };
+  const saved = [
+    { ...fix, confirmation: { ...parentRecord(fix), experiment: 'Name retained after reload' } },
+    { ...defer, confirmation: parentRecord(defer) }
+  ];
+  for (const findingDispositions of [saved, saved.toReversed()]) {
+    const result = finish({ ...input, findingDispositions });
+    assert.equal(result.status, ready);
+    const { items } = result.findingSummary;
+    assert.equal(items.length, 2);
+    for (const [ref, action] of [[old, 'fix'], [current, 'defer']]) {
+      const item = items.find(row => row.finding.rawRef === ref.rawRef);
+      assert.deepEqual(item.finding, ref);
+      assert.equal(item.action, action);
+    }
+  }
+  const swapped = structuredClone(saved);
+  [swapped[0].condition, swapped[1].condition] = [swapped[1].condition, swapped[0].condition];
+  assert.equal(finish({ ...input, findingDispositions: swapped }).status, blocked);
+});
+
 test('軽微な受容にも根拠が必要。見送りと分けて保存し、別版で修正を確認する', () => {
   const input = reportedPair('P3');
   const { local, cloud } = pairRefs('P3');

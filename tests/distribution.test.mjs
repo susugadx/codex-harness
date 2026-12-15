@@ -3,13 +3,13 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
+  advisor, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
   stateFile, succeeded, worker,
 } from './helpers/distribution.mjs';
 
-test('production manifest inventories 29 skills, policy, four roles and their provenance', () => {
+test('production manifest inventories 29 skills, policy, five roles and their provenance', () => {
   const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
-  assert.equal(manifest.version, '0.3.0');
+  assert.equal(manifest.version, '0.4.0');
   for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author',
     'post-implementation-impact-recovery', 'post-implementation-refactor', 'strict-diff-review',
     'test-boundary-refactor', 'test-coverage-improvement'])
@@ -32,7 +32,7 @@ test('production manifest inventories 29 skills, policy, four roles and their pr
   assert.deepEqual(policyFiles[0].files, ['AGENTS.md']);
   const roles = manifest.artifacts.filter(({ kind }) => kind === 'role');
   assert.deepEqual(roles.map(({ id }) => id).sort(),
-    ['harness-investigator', 'harness-qa', 'harness-reviewer', 'harness-worker']);
+    ['harness-design-advisor', 'harness-investigator', 'harness-qa', 'harness-reviewer', 'harness-worker']);
   for (const { sourceRoot, files, origin } of manifest.artifacts) {
     assert.ok(manifest.origins[origin]);
     for (const file of files) assert.ok(statSync(path.join(repository, sourceRoot, file)).isFile());
@@ -54,7 +54,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   const plan = succeeded(run(f));
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
-  assert.equal(plan.files.length, 392);
+  assert.equal(plan.files.length, 393);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
   assert.equal(existsSync(path.join(f.destination, 'backups')), false);
@@ -72,7 +72,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
     assert.ok(installed.trim());
     assert.equal(installed, get(repository, 'skills/strict-diff-review/' + file));
   }
-  assert.deepEqual(verify.roleFiles.sort(), [investigator, qa, reviewer, worker]);
+  assert.deepEqual(verify.roleFiles.sort(), [advisor, investigator, qa, reviewer, worker]);
   assert.ok(verify.files.every(({ sourceSha256, destinationSha256 }) => sourceSha256 === destinationSha256));
   const applied = snapshot(f.destination);
   assert.equal(succeeded(run(f, ['-Mode', 'Apply'])).writes, 0);

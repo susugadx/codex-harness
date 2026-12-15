@@ -16,6 +16,7 @@ export const skill = '.agents/skills/example-skill/SKILL.md';
 export const qa = '.codex/agents/harness-qa.toml';
 export const reviewer = '.codex/agents/harness-reviewer.toml';
 export const worker = '.codex/agents/harness-worker.toml';
+export const advisor = '.codex/agents/harness-design-advisor.toml';
 export const investigator = '.codex/agents/harness-investigator.toml';
 export const stateFile = 'backups/harness-sync/state.json';
 export const roleText = (name) => `name = '${name}'\ndescription = 'fixture'\ndeveloper_instructions = 'Read the fixture.'\n`;

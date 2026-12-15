@@ -513,12 +513,13 @@ function hasUnresolvedMajor(work) {
   return work.unresolvedMajor === true || (work.severity === 'major' && work.unresolvedMajor !== false);
 }
 
-function matchReferences(records, period) {
+function matchReferences(reports) {
   const worksByMatch = new Map();
-  for (const work of records) {
+  for (const report of reports) {
+    const { work } = report;
     if (!work.match) continue;
     const members = worksByMatch.get(work.match) ?? [];
-    members.push(work);
+    members.push(report);
     worksByMatch.set(work.match, members);
   }
   const reusedMatches = new Set();
@@ -526,9 +527,9 @@ function matchReferences(records, period) {
   for (const [match, members] of worksByMatch) {
     if (members.length > 2) reusedMatches.add(match);
     if (members.length !== 2) continue;
-    const [a, b] = members;
+    const [{ work: a }, { work: b }] = members;
     if (!a.category || !a.difficulty || a.category !== b.category || a.difficulty !== b.difficulty ||
-        a.acceptedTarget !== b.acceptedTarget || !members.every(work => periodAcceptance(work, period).confirmed)) continue;
+        a.acceptedTarget !== b.acceptedTarget || !members.every(report => report.lifetime.targetConfirmed)) continue;
     const assigned = supportedPlans.find(([base, candidate]) =>
       (a.arm === base && b.arm === candidate) || (b.arm === base && a.arm === candidate));
     if (assigned) assignedPlans.set(match, assigned);
@@ -669,21 +670,31 @@ export function observeTeam(input) {
   const { rows: lifetimeUsage, positiveRunIndices } = usage.measureWithEvidence(null, cutoffByRun);
   const lifetime = measured(lifetimeUsage);
   const window = measured(usage.measure(period));
-  let offset = 0;
+  let index = 0;
   const workReports = works.map(work => {
     const { runs } = work;
-    const windowRuns = [], windowRows = [];
-    for (const [index, trial] of runs.entries()) {
-      if (!inPeriod(trial, period)) continue;
-      windowRuns.push(trial);
-      windowRows.push(window[offset + index]);
-    }
-    const workOffset = offset;
-    offset += runs.length;
-    const lifetimeRows = lifetime.slice(workOffset, offset);
     const acceptance = periodAcceptance(work, period);
     const { inWindow: claimedInPeriod, confirmed: targetConfirmed, outcome } = acceptance;
     const accepted = claimedInPeriod && targetConfirmed;
+    const windowRuns = [], windowRows = [];
+    const acceptedRuns = [], acceptedRows = [], conditionRuns = [], nonzeroUsageRuns = [];
+    // 全仕事を通した準備順で両方の計測行を引く。期間外の試行も位置を占める。
+    for (const trial of runs) {
+      const position = index++;
+      if (inPeriod(trial, period)) {
+        windowRuns.push(trial);
+        windowRows.push(window[position]);
+      }
+      if (!claimedInPeriod) continue;
+      // 受入時刻に瞬時完了した試行は実行条件だけに含める。
+      const beforeAcceptance = trial.started < work.acceptedAt;
+      if (beforeAcceptance || trial.ended === work.acceptedAt) conditionRuns.push(trial);
+      if (beforeAcceptance) {
+        acceptedRuns.push(trial);
+        acceptedRows.push(lifetime[position]);
+        if (positiveRunIndices.has(position)) nonzeroUsageRuns.push(trial);
+      }
+    }
     const endedAtPeriodStart = runs.some(trial => trial.ended === period.start);
     const periodRelevant = claimedInPeriod || acceptance.statusInWindow || windowRuns.length > 0 || endedAtPeriodStart ||
       (work.start >= period.start && work.start < period.end);
@@ -710,19 +721,6 @@ export function observeTeam(input) {
       source: run.usage?.source ?? null, rework: run.rework,
       usage: windowRows[index],
     }));
-    const acceptedRuns = [], acceptedRows = [], conditionRuns = [], nonzeroUsageRuns = [];
-    if (claimedInPeriod) runs.forEach((trial, index) => {
-      const beforeAcceptance = trial.started < work.acceptedAt;
-      const measuredTrial = lifetimeRows[index];
-      if (!beforeAcceptance && trial.ended !== work.acceptedAt) return;
-      // A completion at the acceptance instant can supply evidence but its events lie outside usage.
-      conditionRuns.push(trial);
-      if (beforeAcceptance) {
-        acceptedRuns.push(trial);
-        acceptedRows.push(measuredTrial);
-        if (positiveRunIndices.has(workOffset + index)) nonzeroUsageRuns.push(trial);
-      }
-    });
     const acceptedUsage = usageTotals(acceptedRuns, acceptedRows, work.complete && targetConfirmed);
     if (!targetConfirmed) acceptedUsage.reasons.push('acceptance-target-unconfirmed');
     const workInventoryComplete = inventoryComplete || work.complete;
@@ -759,8 +757,6 @@ export function observeTeam(input) {
   const includeChecks = works.every(work => work.reviewMode === 'four-source') ||
     visibleReports.some(r => r.work.reviewMode === 'four-source');
   const periodRoles = ledgerRoles(includeChecks ? 'four-source' : 'two-source');
-  const windowRuns = all.filter(run => inPeriod(run, period));
-  const windowRows = window.filter((_, index) => inPeriod(all[index], period));
   const comparisonWorks = workReports.filter(report => report.work.start < period.end && !report.priorAccepted);
   const classified = (members, key, values, summarize) => Object.fromEntries(values.flatMap(value => {
     const matching = members.filter(report => (report.work[key] ?? 'unknown') === value);
@@ -779,7 +775,7 @@ export function observeTeam(input) {
   }));
   const compared = comparison(comparisonWorks.map(({ work, lifetime, conditionRuns, usageRuns, nonzeroUsageRuns, possibleUsageRuns }) => ({
     ...work, runs: conditionRuns, usageRuns, nonzeroUsageRuns, possibleUsageRuns, lifetime,
-  })), input.comparison, inventoryComplete, matchReferences(works, period));
+  })), input.comparison, inventoryComplete, matchReferences(workReports));
   const key = hash('team-observation-v1', scopeId, period.start, period.end, input.comparison?.base ?? null,
     input.comparison?.candidate ?? null);
   const candidateEvidence = compared?.quality === 'worsened'
@@ -792,7 +788,7 @@ export function observeTeam(input) {
   }]) : [];
   return {
     schemaVersion: 1, key, scope: hash(scopeId), period: { start: period.start, end: period.end }, groups,
-    usage: usageTotals(windowRuns, windowRows, inventoryComplete),
+    usage: workload(workReports),
     stages: stageTotals(all, period, inventoryComplete, periodRoles),
     works: visibleReports.map(report => ({ ...report.view, acceptedLifetimeUsage: report.claimedInPeriod ? report.lifetime : null })),
     trends: operationalTrends(visibleReports, inventoryComplete),

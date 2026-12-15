@@ -12,6 +12,28 @@ TypeScript 5.9.3 の strict、allowJs、checkJs、noEmit、NodeNext、ES2024 で
 
 試行の依存判定で引数と戻り値の集合に型を付けると、JSDoc と TypeScript の両方で正常例が通り、`dependsOn` を `dependOn` にした対照を検出した。配列の空きによる見落としは実行試験で守る。次に型を導入する場合は Git 原本を直接実行できる JSDoc と [checkJs](https://www.typescriptlang.org/tsconfig/checkJs.html) を優先する。今回の比較では移行に固有の効果を確認できず、ビルドや実行時依存を増やさない。検査専用の依存固定と更新を引き受ける判断は実案件の型起因の回帰が出た時に見直す。既存の入力検証と重なるスキーマや整形ツールも追加しない。
 
+### 2026-12-16　試行と終了判定の段階移行を保留
+
+[#65](https://github.com/susugadx/codex-harness/issues/65) では #45 整理後の `4553100` を隔離して比較した。今回の一組では、両方式が同じ変更漏れを検出した。既存の入口を保ち、型検査やビルドを日常の必須工程に加えない。次に試すなら JSDoc を先にする。
+
+**型検査の範囲。** [試行管理](../scripts/lib/work-trials.mjs) 全体と [終了判定](../scripts/lib/review-checks.mjs) から取り出した `reviewTrials`（試行管理の import と使用する文言を含む）を使った。終了判定全体や保存 JSON を型検査済みとは扱わない。
+
+- 試行管理側に `Trial` を一度定義した。文字列の `id, agent, task, role, state`、省略可能な文字列の `targetId`、`readonly string[]` の `dependsOn` が今回読む範囲。利用側は JSDoc の `import('./work-trials.mjs').Trial` と TypeScript の `import type` でそれぞれ参照した。
+- `latestTrials` は元の試行を値に持つ `Map<string, Trial>` を返す。予約側はそこから再予約分を外す。`currentDependencies` は読み取り専用の Map として受け、完了済みの ID を `Set<string>` で返す。型は内部処理の前提であり、未検証の保存値や担当情報を落とした観測用の行に適用しない。
+- 両方とも TypeScript 5.9.3 の `tsc --strict --allowJs --checkJs --noEmit --module NodeNext --target ES2024 --allowImportingTsExtensions` に各利用側のファイルを指定した。Windows（Node 26.15.0）と Ubuntu 24.04（WSL、Node 22.20.0）で結果は同じだった。
+
+| 変更 | JSDoc＋checkJs と TypeScript に共通の結果 |
+| --- | --- |
+| 元の判定 | 診断なし。完了した試行1件を有効と判定 |
+| `agent` を1か所だけ `agnet` に変更 | TS2551 が1件 |
+| `ready.has(a.id)` を `ready.has(a)` に変更 | TS2345 が1件 |
+| 型と試行管理だけで `id` を `attemptId` に変更 | 利用側の4か所で TS2339。4か所を更新し入力も揃えると診断なし、判定も復元 |
+| 最新試行を `{...a}` に複製 | 診断なし。実行すると同一性の照合で有効な試行が0件になり、問題1件を検出 |
+
+**共存と復元。** 隔離した原本で試行管理だけを注釈付き `.mjs` または型を直接書いた `.mts` にし、実際の終了判定を含む他の JavaScript と組み合わせた。前者は参照変更なし。後者は9ファイルの import を変更して直接実行した。両方式と同じ SHA から展開し直した原本で、両環境とも台帳・レビュー・証拠・観測・計測の8ファイル各496件が成功した。実 CLI、旧台帳、保存結果の再照合と不正入力の検査を含む。個人環境への配布や Node 22 の全小版の検証はしていない。
+
+**次の判断。** 実際に型の不一致による回帰が出たら、まず該当する内部の型と直接の利用側を一緒に検査し、検査専用依存の固定と更新費用を見直す。TypeScript 固有の検出や変更負担の軽減が確認できた段階で、依存の少ない側から参照先と一緒に移す。直接実行するなら対象の Node で検証し、固定 SHA の原本照合に新しい依存も含める。変換生成物の配布は未検証。実行結果や復元に差があれば参照側を含めて直前の検証済み SHA に戻す。今回の比較による台帳の変換は不要。
+
 ## 実行環境
 
 [Node.js 26 LTS](https://nodejs.org/en/about/previous-releases) を正規検査に採用する。Windows の隔離比較では 22.20 と 26.15 で同じ試験が成功し、同じ環境別試験をスキップした。集計用の出力形式は TAP を明示する。日常利用の Node.js 22 との互換性を残し、リポジトリの検査環境の更新と端末への配布を分ける。

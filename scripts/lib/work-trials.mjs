@@ -11,13 +11,22 @@ export const ledgerRecord = work => work !== null && typeof work === 'object' &&
 export const validStart = (mode, start) => Number.isSafeInteger(start) &&
   (mode !== 'two-source' || start >= 0);
 
+export const taskKey = (role, task) => role + '/' + task;
+
+// 予約順の最後を採る。失敗・実行中でも以前の成功に戻さない。
+export function latestTrials(attempts) {
+  const latest = new Map();
+  for (const a of attempts) latest.set(taskKey(a.role, a.task), a);
+  return latest;
+}
+
 // 予約順に辿る。最新の完了済み試行でも、その入力が更新されていれば無効。
 export function currentDependencies(attempts, latest, target) {
   const ready = new Set();
   for (const a of attempts) {
     // 別対象の検査を依存元から外し、それを経由する試行も有効にしない。
     if (target && checks.includes(a.role) && a.targetId !== target) continue;
-    if (latest.get(a.role + '/' + a.task) === a && a.state === 'completed' &&
+    if (latest.get(taskKey(a.role, a.task)) === a && a.state === 'completed' &&
         a.dependsOn.every(id => ready.has(id))) ready.add(a.id);
   }
   return ready;

@@ -1,4 +1,4 @@
-import { checks, writers, contributorsOnly, currentDependencies, digest, validId } from './work-trials.mjs';
+import { checks, writers, contributorsOnly, currentDependencies, digest, latestTrials, validId } from './work-trials.mjs';
 import { hasText, reviewInventory, validRoleFinding } from './review-sources.mjs';
 import { checkDispositions } from './review-decisions.mjs';
 
@@ -34,7 +34,6 @@ function requiredTestsPassed({ targetId, tests, requiredTests }) {
 
 // 元台帳に残る依存は部分取得でも同じ順序・完了条件で確かめる。
 function reviewTrials(work, targetId, problems) {
-  const latest = new Map();
   const used = new Set();
   const ids = new Set();
   for (const a of work.attempts) {
@@ -42,8 +41,8 @@ function reviewTrials(work, targetId, problems) {
     ids.add(a.id);
     if (a.state === 'running') problems.push(running);
     if (writers.includes(a.role)) used.add(a.agent);
-    latest.set(a.role + '/' + a.task, a);
   }
+  const latest = latestTrials(work.attempts);
   const ready = currentDependencies(work.attempts, latest, targetId);
   for (const a of latest.values()) if (!ready.has(a.id)) problems.push(stale);
   return { latest, ready, used };

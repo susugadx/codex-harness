@@ -2,8 +2,8 @@ import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, write
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
-import { checks, writers, contributors, contributorsOnly, currentDependencies, digest, ledgerRecord, validId, validStart }
-  from './work-trials.mjs';
+import { checks, writers, contributors, contributorsOnly, currentDependencies, digest, latestTrials,
+  ledgerRecord, taskKey, validId, validStart } from './work-trials.mjs';
 import { assessEvidence } from './review-checks.mjs';
 
 export { validId };
@@ -92,7 +92,7 @@ function missingChecks(attempts, budget, latest, target) {
       (review ? a.kind !== 'infra-retry' : a.kind === 'fix')).length;
     // QA は再検査のみ、独立レビューは初回の全体検査も枠を使う。
     let needed = used, retryable = 0;
-    if (review && !latest.has('harness-reviewer/harness-reviewer')) needed++;
+    if (review && !latest.has(taskKey('harness-reviewer', 'harness-reviewer'))) needed++;
     for (const a of latest.values()) {
       if (!roles.includes(a.role)) continue;
       const input = writers.includes(a.role) ? inputTarget(attempts, a.dependsOn) : a.targetId;
@@ -112,7 +112,7 @@ function missingChecks(attempts, budget, latest, target) {
 // 検査の予約は指定対象で判定する。入力の交代時は、既存の対象のどれかに
 // 全員の証拠を揃えられればよい。異なる対象の成功を合算しない。
 function minimumMissing(attempts, budget, target) {
-  const latest = new Map(attempts.map(a => [a.role + '/' + a.task, a]));
+  const latest = latestTrials(attempts);
   if (target) return missingChecks(attempts, budget, latest, target);
   const targets = new Set([...latest.values()].filter(a => checks.includes(a.role)).map(a => a.targetId));
   let minimum = Infinity;
@@ -141,8 +141,8 @@ export function reserve(work, {
     throw new Error('unknown role or attempt');
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && !digest(targetId)) throw new Error('review target required');
-  const latest = new Map(attempts.map(a => [a.role + '/' + a.task, a]));
-  latest.delete(role + '/' + task);
+  const latest = latestTrials(attempts);
+  latest.delete(taskKey(role, task));
   const target = checks.includes(role) ? targetId : undefined;
   const ready = currentDependencies(attempts, latest, target);
   if (!Array.isArray(dependsOn) || !dependsOn.every(dep => ready.has(dep)))

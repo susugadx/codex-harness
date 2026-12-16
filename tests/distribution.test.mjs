@@ -7,10 +7,10 @@ import {
   stateFile, succeeded, worker,
 } from './helpers/distribution.mjs';
 
-test('production manifest inventories 29 skills, policy, five roles and their provenance', () => {
+test('production manifest inventories 30 skills, policy, five roles and their provenance', () => {
   const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
-  assert.equal(manifest.version, '0.4.0');
-  for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author',
+  assert.equal(manifest.version, '0.5.0');
+  for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author', 'issue-driven-development',
     'post-implementation-impact-recovery', 'post-implementation-refactor', 'strict-diff-review',
     'test-boundary-refactor', 'test-coverage-improvement'])
     assert.equal(manifest.artifacts.find(a => a.id === id).origin, 'harnessRelease');
@@ -23,7 +23,7 @@ test('production manifest inventories 29 skills, policy, five roles and their pr
   const skills = manifest.artifacts.filter(({ kind }) => kind === 'skill');
   const skillDirectories = readdirSync(path.join(repository, 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map(({ name }) => name).sort();
-  assert.equal(skills.length, 29);
+  assert.equal(skills.length, 30);
   assert.deepEqual(skills.map(({ id }) => id).sort(), skillDirectories);
   assert.equal(skills.filter(({ origin }) => origin === 'cloudflare').length, 7);
   const policyFiles = manifest.artifacts.filter(({ kind }) => kind === 'policy');
@@ -54,7 +54,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   const plan = succeeded(run(f));
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
-  assert.equal(plan.files.length, 393);
+  assert.equal(plan.files.length, 394);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
   assert.equal(existsSync(path.join(f.destination, 'backups')), false);
@@ -62,7 +62,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
 
   assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, plan.files.length);
   const verify = succeeded(run(f, ['-Mode', 'Verify']));
-  assert.equal(verify.skillEntrypoints.length, 29);
+  assert.equal(verify.skillEntrypoints.length, 30);
   const reviewSkill = '.agents/skills/strict-diff-review';
   const entry = get(f.destination, reviewSkill + '/SKILL.md');
   const references = [...entry.matchAll(/\]\((references\/[^)]+)\)/g)].map(match => match[1]);

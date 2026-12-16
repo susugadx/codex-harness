@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "textExtensions": [
     ".md",
     ".yaml",
@@ -482,6 +482,15 @@
         "references/section-template.md"
       ],
       "sourceRoot": "skills/goal-plan-author"
+    },
+    {
+      "kind": "skill",
+      "id": "issue-driven-development",
+      "origin": "harnessRelease",
+      "files": [
+        "SKILL.md"
+      ],
+      "sourceRoot": "skills/issue-driven-development"
     },
     {
       "kind": "skill",

@@ -744,11 +744,11 @@ test('the documented PowerShell sender keeps each conversion and handoff indepen
     return work;
   });
 
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const guide = readFileSync(new URL('../docs/artifact-handoff.md', import.meta.url), 'utf8');
   const fence = '\x60'.repeat(3);
   const opening = new RegExp(fence + 'powershell\\r?\\n(?=function Invoke-ArtifactSave)');
-  const block = readme.split(opening)[1]?.split(fence)[0];
-  assert.ok(block, 'README PowerShell function must be executable as documented');
+  const block = guide.split(opening)[1]?.split(fence)[0];
+  assert.ok(block, 'artifact-handoff.md PowerShell function must be executable as documented');
   const harness = path.join(f.root, 'script with spaces');
   mkdirSync(path.join(harness, 'scripts'), { recursive: true });
   const starts = path.join(f.root, 'starts.txt');
@@ -757,7 +757,7 @@ test('the documented PowerShell sender keeps each conversion and handoff indepen
     "appendFileSync(process.env.HANDOFF_TEST_STARTS, 'start\\n');",
     "await import(" + JSON.stringify(pathToFileURL(script).href) + ");"
   ].join('\n'));
-  const example = path.join(f.root, 'verify-readme.ps1');
+  const example = path.join(f.root, 'verify-guide.ps1');
   writeFileSync(example, [
     "$ErrorActionPreference = 'Continue'",
     '$harness = $env:HANDOFF_TEST_HARNESS',
@@ -787,7 +787,7 @@ test('the documented PowerShell sender keeps each conversion and handoff indepen
     "Assert-Result ($handoffResult.ExitCode -eq 1 -and $null -eq $handoffResult.CliExitCode -and $handoffResult.Reason -eq 'invalid_utf16') 'invalid UTF-16 reused state'",
     "Assert-Result (!(Test-Path -LiteralPath $env:HANDOFF_TEST_CAPTURE)) 'second stale text reached Bridge'",
     "Assert-Result (@(Get-Content -LiteralPath $env:HANDOFF_TEST_STARTS).Count -eq 2) 'unexpected process startup'",
-    "Write-Output 'readme-sender-verified'"
+    "Write-Output 'guide-sender-verified'"
   ].join('\n'));
   const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', example], {
     cwd: f.repo, encoding: 'utf8', timeout: 30000, env: {
@@ -797,7 +797,7 @@ test('the documented PowerShell sender keeps each conversion and handoff indepen
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /readme-sender-verified/);
+  assert.match(result.stdout, /guide-sender-verified/);
   assert.match(result.stdout, /"bytes":32768/);
 });
 

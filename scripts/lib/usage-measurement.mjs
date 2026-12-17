@@ -863,7 +863,21 @@ function measurePrepared({ states, mismatchIds, counters }, period, cutoffs) {
     if (r.observed === null) r.originIds = [];
     if (r.reasons.length === 0 && r.observed !== null) r.total = { ...r.observed };
   }
-  return { rows: results, positiveRunIndices };
+  return { rows: results, positiveRunIndices, windows };
+}
+
+// 全試行の帰属を照合してから、同じ準備順で両窓を対応付ける。
+// 窓外の試行だけを null とし、窓内の実測ゼロや欠測は行のまま残す。
+export function measureTeamUsage(runs, period, cutoffs) {
+  validateWindow(runs.length, period, cutoffs);
+  const evidence = prepareOwners(runs);
+  const lifetime = measurePrepared(evidence, null, cutoffs);
+  const current = measurePrepared(evidence, period);
+  return evidence.states.map((owner, i) => ({
+    current: current.windows.get(owner)?.active ? current.rows[i] : null,
+    lifetime: lifetime.windows.get(owner)?.active ? lifetime.rows[i] : null,
+    positive: lifetime.positiveRunIndices.has(i),
+  }));
 }
 
 /** Prepare the original observations once for independent period and acceptance reports. */
@@ -872,7 +886,8 @@ export function prepareUsage(runs) {
   const evidence = prepareOwners(runs);
   const measureWithEvidence = (period, cutoffs) => {
     validateWindow(evidence.states.length, period, cutoffs);
-    return measurePrepared(evidence, period, cutoffs);
+    const { rows, positiveRunIndices } = measurePrepared(evidence, period, cutoffs);
+    return { rows, positiveRunIndices };
   };
   return { measureWithEvidence, measure: (period, cutoffs) => measureWithEvidence(period, cutoffs).rows };
 }

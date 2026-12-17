@@ -558,6 +558,36 @@ test('期間開始時の終端は強度に含め、前期の時間や利用量�
   }
 });
 
+test('期首と期末の再試行で終端・観測時間・イベントと強度の対象を区別する', () => {
+  const row = job('retry', { reviewMode: 'two-source' });
+  delete row.acceptedAt;
+  const low = localTrial(row.workId, 'low', 'retry', 40);
+  for (const state of ['failed', 'stopped']) {
+    for (const [started, ended, terminations, elapsed, tokens, effort] of [
+      [21, 26, 0, 6, 6, 'low'],
+      [21, 27, 1, 6, 6, 'mixed'],
+      [21, 28, 1, 7, 6, 'mixed'],
+      [27, 27, 1, 6, 12, 'mixed'],
+      [54, 60, 0, 12, 12, 'mixed'],
+      [60, 60, 0, 6, 6, 'low'],
+    ]) {
+      const high = { ...localTrial(row.workId, 'high', 'first', started), ended, state };
+      high.usage.rows[0].at = started;
+      row.external = [low, high];
+      const report = observeWorkRecords({ ...batch, period: { start: 27, end: 60 }, jobs: [row] });
+      const [work] = report.works;
+      const stage = report.stages['local-review'];
+      assert.deepEqual(work.stages['local-review'], stage);
+      assert.equal(stage[state], terminations);
+      assert.equal(stage.elapsedInPeriodMs, elapsed);
+      assert.equal(work.usage.total.total, tokens);
+      assert.equal(report.usage.total.total, tokens);
+      assert.equal(work.localReview.effort, effort);
+      assert.equal(report.trends.cohorts[0].localReviewEffort, effort);
+    }
+  }
+});
+
 test('High 同士と Low 同士の比較を維持し、対の内外や仕事内で混在する強度を合算しない', () => {
   const measure = efforts => {
     const jobs = twoPairs();

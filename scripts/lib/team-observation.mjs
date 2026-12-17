@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ledgerRoles, retrospective, reviewModeOf, validId } from './work.mjs';
 import { digest } from './work-trials.mjs';
-import { measureUsage, prepareUsage } from './usage-measurement.mjs';
+import { measureUsage, measureTeamUsage } from './usage-measurement.mjs';
 
 const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 const quantity = value => {
@@ -242,51 +242,43 @@ export function normalizeRecord(record) {
   };
 }
 
-function inPeriod(run, period) {
-  return run.started < period.end &&
-    (run.ended === null || (run.ended === run.started ? run.ended >= period.start : run.ended > period.start));
-}
-
 function observedInterval(trial, period) {
   const last = trial.ended ?? trial.observedThrough;
   if (last === null || (trial.ended === null && last <= period.start)) return null;
   return [Math.max(trial.started, period.start), Math.min(last, period.end)];
 }
 
-function phaseTimes(trial, period) {
+function phaseTimes(trial, period, starts) {
   const last = trial.observedThrough ?? trial.ended;
-  const inWindow = last !== null && trial.started >= period.start && last <= period.end;
+  const inWindow = last !== null && starts && last <= period.end;
   const phaseCoverageComplete = inWindow && last >= Math.min(trial.ended ?? period.end, period.end);
   return { activeMs: inWindow ? trial.activeMs : null, waitingMs: inWindow ? trial.waitingMs : null, phaseCoverageComplete };
 }
 
-function stageTotals(entries, period, inventoryComplete, roles) {
+function stageTotals(entries, inventoryComplete, roles) {
   return Object.fromEntries([...roles, ...externalRoles].map(role => {
-    const phase = entries.filter(entry => entry.role === role);
-    const trials = phase.filter(trial => inPeriod(trial, period));
-    const finishedInPeriod = trial => trial.ended !== null && trial.ended >= period.start && trial.ended < period.end;
-    const times = trials.map(trial => phaseTimes(trial, period));
+    const phase = entries.filter(entry => entry.run.role === role);
+    const trials = phase.filter(entry => entry.usage !== null);
+    const times = trials.map(entry => entry.times);
     const active = times.map(trial => trial.activeMs);
     const waiting = times.map(trial => trial.waitingMs);
     const observedActive = active.filter(value => value !== null);
     const observedWaiting = waiting.filter(value => value !== null);
     const activeMissing = times.filter(trial => !trial.phaseCoverageComplete || trial.activeMs === null).length;
     const waitingMissing = times.filter(trial => !trial.phaseCoverageComplete || trial.waitingMs === null).length;
-    const intervals = trials.map(trial => observedInterval(trial, period));
-    const elapsed = intervals.map(bounds => bounds ? bounds[1] - bounds[0] : null);
-    const durationUnconfirmed = trials.filter((trial, index) =>
-      intervals[index] === null || (trial.ended === null && trial.observedThrough < period.end)).length;
+    const elapsed = trials.map(({ interval }) => interval ? interval[1] - interval[0] : null);
+    const durationUnconfirmed = trials.filter(entry => !entry.durationConfirmed).length;
     const completeTotal = (values, missing) => {
       if (!inventoryComplete || missing) return null;
       return values.length === 0 ? 0 : sum(values);
     };
     return [role, {
       inventoryComplete,
-      starts: trials.filter(trial => trial.started >= period.start).length,
-      startedOrCarried: trials.filter((trial, index) => trial.started >= period.start || intervals[index]).length,
+      starts: trials.filter(entry => entry.starts).length,
+      startedOrCarried: trials.filter(entry => entry.starts || entry.interval).length,
       durationUnconfirmed,
-      failed: phase.filter(trial => trial.state === 'failed' && finishedInPeriod(trial)).length,
-      stopped: phase.filter(trial => trial.state === 'stopped' && finishedInPeriod(trial)).length,
+      failed: phase.filter(entry => entry.finished && entry.run.state === 'failed').length,
+      stopped: phase.filter(entry => entry.finished && entry.run.state === 'stopped').length,
       elapsedInPeriodMs: completeTotal(elapsed, durationUnconfirmed),
       elapsedObservedMs: sum(elapsed.filter(value => value !== null)),
       activeMs: completeTotal(active, activeMissing),
@@ -672,66 +664,67 @@ export function observeTeam(input) {
     byWork.set(work.key, work);
   }
   const works = [...byWork.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  const all = works.flatMap(work => work.runs);
-  const usage = prepareUsage(all);
-  const measured = rows => rows.map(({ originIds, ...row }) => ({
+  const cutoffByRun = works.flatMap(work => work.runs.map(() => work.acceptedAt));
+  const usage = measureTeamUsage(works.flatMap(work => work.runs), period, cutoffByRun);
+  const measured = ({ originIds, ...row }) => ({
     ...row, observed: row.events === 0 && row.total === null ? null : row.observed,
     observationKeys: originIds.map(id => hash('usage-origin', id)).sort(),
-  }));
-  const cutoffByRun = works.flatMap(work => work.runs.map(() => work.acceptedAt));
-  const { rows: lifetimeUsage, positiveRunIndices } = usage.measureWithEvidence(null, cutoffByRun);
-  const lifetime = measured(lifetimeUsage);
-  const window = measured(usage.measure(period));
+  });
   let index = 0;
   const workReports = works.map(work => {
     const { runs } = work;
     const acceptance = periodAcceptance(work, period);
     const { inWindow: claimedInPeriod, confirmed: targetConfirmed, outcome } = acceptance;
     const accepted = claimedInPeriod && targetConfirmed;
-    const windowRuns = [], windowRows = [];
+    const entries = [];
     const acceptedRuns = [], acceptedRows = [], conditionRuns = [], nonzeroUsageRuns = [];
-    // 全仕事を通した準備順で両方の計測行を引く。期間外の試行も位置を占める。
-    for (const trial of runs) {
-      const position = index++;
-      if (inPeriod(trial, period)) {
-        windowRuns.push(trial);
-        windowRows.push(window[position]);
+    for (const run of runs) {
+      const { current, lifetime, positive } = usage[index++];
+      const finished = run.ended !== null && run.ended >= period.start && run.ended < period.end;
+      // 期首ちょうどに終了した前期の試行も、終端と強度の根拠に残す。
+      if (current || finished) {
+        const interval = observedInterval(run, period);
+        const starts = run.started >= period.start;
+        entries.push({
+          run, finished, interval, starts,
+          durationConfirmed: interval !== null && (run.ended !== null || run.observedThrough >= period.end),
+          times: current && phaseTimes(run, period, starts), usage: current && measured(current),
+        });
       }
       if (!claimedInPeriod) continue;
       // 受入時刻に瞬時完了した試行は実行条件だけに含める。
-      const beforeAcceptance = trial.started < work.acceptedAt;
-      if (beforeAcceptance || trial.ended === work.acceptedAt) conditionRuns.push(trial);
-      if (beforeAcceptance) {
-        acceptedRuns.push(trial);
-        acceptedRows.push(lifetime[position]);
-        if (positiveRunIndices.has(position)) nonzeroUsageRuns.push(trial);
+      if (lifetime || run.ended === work.acceptedAt) conditionRuns.push(run);
+      if (lifetime) {
+        acceptedRuns.push(run);
+        acceptedRows.push(measured(lifetime));
+        if (positive) nonzeroUsageRuns.push(run);
       }
     }
-    const endedAtPeriodStart = runs.some(trial => trial.ended === period.start);
-    const periodRelevant = claimedInPeriod || acceptance.statusInWindow || windowRuns.length > 0 || endedAtPeriodStart ||
-      (work.start >= period.start && work.start < period.end);
+    const started = work.start >= period.start && work.start < period.end;
+    const periodRelevant = claimedInPeriod || acceptance.statusInWindow || entries.length > 0 || started;
     const timeBounds = { start: period.end, end: period.start };
     const include = (start, end) => {
-      timeBounds.start = Math.min(timeBounds.start, Math.max(start, period.start));
-      timeBounds.end = Math.max(timeBounds.end, Math.min(end, period.end));
+      timeBounds.start = Math.min(timeBounds.start, start);
+      timeBounds.end = Math.max(timeBounds.end, end);
     };
     let timeUnconfirmed = false;
-    for (const trial of windowRuns) {
-      const interval = observedInterval(trial, period);
+    for (const { interval } of entries) {
       if (interval === null) timeUnconfirmed = true;
       else include(...interval);
     }
-    if (endedAtPeriodStart) include(period.start, period.start);
-    if (work.start >= period.start && work.start < period.end) include(work.start, work.start);
+    if (started) include(work.start, work.start);
     if (accepted) include(work.acceptedAt, work.acceptedAt);
-    const trials = windowRuns.map((run, index) => ({
+    const activity = entries.filter(entry => entry.usage !== null);
+    const windowRuns = activity.map(entry => entry.run);
+    const windowRows = activity.map(entry => entry.usage);
+    const trials = activity.map(({ run, times, usage }) => ({
       key: hash(work.key, run.id), parent: run.parent === null ? null : hash(work.key, run.parent),
       role: run.role, state: run.state, kind: run.kind, target: run.targetId === null ? null : hash(run.targetId),
       started: run.started, ended: run.ended, observedThrough: run.observedThrough, model: run.model, effort: run.effort, speed: run.speed,
       modelEvidence: run.modelEvidence,
-      ...phaseTimes(run, period),
+      ...times,
       source: run.usage?.source ?? null, rework: run.rework,
-      usage: windowRows[index],
+      usage,
     }));
     const acceptedUsage = usageTotals(acceptedRuns, acceptedRows, work.complete && targetConfirmed);
     if (!targetConfirmed) acceptedUsage.reasons.push('acceptance-target-unconfirmed');
@@ -739,7 +732,7 @@ export function observeTeam(input) {
     // 受入までの試行には仕事全体の確認が必要。期間の活動には期首の終端も含める。
     const localReview = accepted
       ? localReviewEvidence(work.key, conditionRuns, work.complete)
-      : localReviewEvidence(work.key, runs.filter(t => inPeriod(t, period) || t.ended === period.start), workInventoryComplete);
+      : localReviewEvidence(work.key, entries.map(entry => entry.run), workInventoryComplete);
     return {
       view: {
         key: work.key, accepted, acceptedAt: work.acceptedAt, category: work.category, outcome,
@@ -747,7 +740,7 @@ export function observeTeam(input) {
         usage: usageTotals(windowRuns, windowRows, workInventoryComplete),
         elapsedInPeriodMs: !timeUnconfirmed && timeBounds.end >= timeBounds.start ? timeBounds.end - timeBounds.start : null,
         elapsedThroughAcceptanceMs: accepted ? work.acceptedAt - work.start : null,
-        stages: stageTotals(runs, period, workInventoryComplete, ledgerRoles(work.reviewMode)), trials, localReview,
+        stages: stageTotals(entries, workInventoryComplete, ledgerRoles(work.reviewMode)), trials, localReview,
         evidence: {
           interventions: work.interventions, transcriptions: work.transcriptions,
           requiredChecks: work.requiredChecks, followupMs: work.qualityFollowupMs,
@@ -761,7 +754,7 @@ export function observeTeam(input) {
       lifetime: { ...acceptedUsage, targetConfirmed }, conditionRuns, usageRuns: acceptedRuns,
       nonzeroUsageRuns,
       possibleUsageRuns: acceptedRuns.filter((_, index) => acceptedRows[index].total?.total !== 0),
-      windowRuns, windowRows,
+      entries, windowRuns, windowRows,
     };
   });
   const visibleReports = workReports.filter(report => report.periodRelevant);
@@ -801,7 +794,7 @@ export function observeTeam(input) {
   return {
     schemaVersion: 1, key, scope: hash(scopeId), period: { start: period.start, end: period.end }, groups,
     usage: workload(workReports),
-    stages: stageTotals(all, period, inventoryComplete, periodRoles),
+    stages: stageTotals(workReports.flatMap(report => report.entries), inventoryComplete, periodRoles),
     works: visibleReports.map(report => ({ ...report.view, acceptedLifetimeUsage: report.claimedInPeriod ? report.lifetime : null })),
     trends: operationalTrends(visibleReports, inventoryComplete),
     comparison: compared, candidate: candidates[0] ? { ...candidates[0],

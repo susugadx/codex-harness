@@ -145,7 +145,7 @@ Codex Cloud で必要な案件固有の手順や制約は、各プロジェク�
 
 ## Skills の採用方針
 
-Windows から取り込んだ自作21件と、追加した `design-review`、`issue-driven-development` の原本を管理する。
+[配布対象](distribution/manifest.json)は現在30件。自作23件（Windows から取り込んだ21件と、追加した `design-review`、`issue-driven-development`）と [Cloudflare の7件](#cloudflare-の-skills)を管理する。
 
 | 依頼 | 共通リポジトリで管理する Skill |
 | --- | --- |
@@ -157,7 +157,7 @@ Windows から取り込んだ自作21件と、追加した `design-review`、`is
 
 これまで `codebase-risk-scan` を指定していた限定監査も、対象を指定して `repo-risk-audit` を使う。具体的な症状の原因調査には `bug-investigation`、現在の差分の読み取り専用レビューには `strict-diff-review` を使う。直前の差分で手動・自動の片側に修正漏れがあれば `post-implementation-impact-recovery`、実装中や指摘への対応中も含め動作を保つ構造整理には `post-implementation-refactor` を使う。
 
-今回見直した18件のうち、Go 向け4件（型の契約、共有状態、並行処理、パッケージ分割）、TypeScript、Next.js、Prisma、Rust/Tauri 向けの計8件は、案件の技術構成に応じて選ぶ。`goal-plan-author` は Codex Goal に渡す長い計画書を作る場合の選択肢とする。
+[2026年11月に指示を見直した自作18件](https://github.com/susugadx/codex-harness/commit/f091f8ccccce60fe57cb7b0bea7866041d84060b)のうち、Go 向け4件（型の契約、共有状態、並行処理、パッケージ分割）、TypeScript、Next.js、Prisma、Rust/Tauri 向けの計8件は、案件の技術構成に応じて選ぶ。`goal-plan-author` は Codex Goal に渡す長い計画書を作る場合の選択肢とする。
 
 ここにある `skills/` は原本の置き場。特定の案件で使う Skill の配置先は、その案件の `.agents/skills/`。[Codex が Skills を読み込む場所](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
 

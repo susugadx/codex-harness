@@ -34,6 +34,105 @@ function read(jobs, fromWork = true) {
   return runObservation(input, fromWork ? ['--from-work'] : []);
 }
 
+test('期間と仕事の網羅を両入口で区別し、受入までの欠測を期間の確認で補わない', () => {
+  const flags = [{}, { inventoryComplete: false }, { inventoryComplete: true }];
+  for (const period of flags) for (const work of flags) {
+    const { inventoryComplete, ...legacy } = job('history');
+    const entry = { ...legacy, ...work };
+    const header = { schemaVersion: 1, scopeId: batch.scopeId, period: batch.period, ...period };
+    const { intake, ...report } = observeWorkRecords({ ...header, jobs: [entry] });
+    assert.deepEqual(report, observeTeam({ ...header, records: [direct(entry)] }));
+    const [row] = report.works;
+    assert.equal(report.usage.total?.total ?? null, period.inventoryComplete ? 15 : null);
+    assert.equal(row.usage.total?.total ?? null, period.inventoryComplete || work.inventoryComplete ? 15 : null);
+    assert.equal(row.acceptedLifetimeUsage.total?.total ?? null, work.inventoryComplete ? 15 : null);
+    assert.equal(row.localReview.inventoryComplete, work.inventoryComplete === true);
+    assert.equal(row.acceptedLifetimeUsage.observed.total, 15);
+  }
+});
+
+test('旧 records の不明な仕事欄でも同じバッチの実測を残し、投影する申告では誤型を拒否する', () => {
+  const legacy = job('legacy');
+  delete legacy.inventoryComplete;
+  const current = job('current', { reviewMode: 'two-source' });
+  const control = read([legacy, current], false);
+  assert.equal(control.status, 0, control.stderr);
+  const report = JSON.parse(control.stdout);
+  assert.equal(report.usage.total.total, 30);
+  assert.equal(report.works.find(w => w.reviewMode === 'four-source').acceptedLifetimeUsage.total, null);
+  assert.equal(report.works.find(w => w.reviewMode === 'two-source').acceptedLifetimeUsage.total.total, 15);
+  for (const inventoryComplete of [null, 'true', 'false', 1]) {
+    const entry = { ...legacy, inventoryComplete };
+    const saved = read([entry, current], false);
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.deepEqual(JSON.parse(saved.stdout), report);
+    const result = read([entry, current]);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr.trim(), 'Invalid team observation input. See docs/team-observation.md.');
+  }
+});
+
+test('窓欠測や台帳不在で確認を保留する前に元の網羅欄を検査する', () => {
+  const entry = job('incomplete');
+  const local = { targetId, session: 'saved', turn: 'first', model: 'gpt-6.2-sol', effort: 'high', started: 12, exit: 0 };
+  const checked = { project, workId: entry.workId, verified: true, versions: [{ targetId, local }] };
+  const plan = { base: 'A', candidate: 'B', minPairs: 2, followupMs: 1 };
+  const projectInput = (header, row) => projectWorkBatch(header, [{ job: row, checked }]).input;
+  const header = { ...batch, comparison: { ...plan, inventoryComplete: true } };
+  const partial = projectInput(header, entry);
+  assert.deepEqual([partial.inventoryComplete, partial.comparison.inventoryComplete,
+    partial.jobs[0].inventoryComplete], [false, false, false]);
+  const missing = { project, workId: 'missing', ledger: null };
+  for (const inventoryComplete of [null, 'false', 1]) {
+    assert.throws(() => projectInput(header, { ...entry, inventoryComplete }));
+    for (const invalid of [{ ...header, inventoryComplete }, { ...header, comparison: { ...plan, inventoryComplete } }]) {
+      assert.throws(() => projectInput(invalid, entry));
+      assert.throws(() => observeWorkRecords({ ...invalid, jobs: [missing] }));
+      assert.throws(() => observeTeam({ ...invalid, records: [] }));
+    }
+  }
+});
+
+test('旧記録の試行種別と利用量の被覆を網羅欄から推定しない', () => {
+  const entry = job('legacy');
+  const trial = entry.ledger.attempts[0];
+  for (const kind of [undefined, null, 'initial', 'fix', 'infra-retry']) {
+    trial.kind = kind;
+    const { intake, ...report } = observeWorkRecords({ ...batch, jobs: [entry] });
+    assert.deepEqual(report, observeTeam({ ...batch, records: [direct(entry)] }));
+    assert.equal(report.works[0].trials[0].kind, kind ?? null);
+  }
+  trial.kind = 'private-note';
+  assert.throws(() => projectLedger(entry.ledger), /invalid ledger trial/);
+  const report = observeTeam({ ...batch, records: [direct(entry)] });
+  assert.equal(report.works[0].trials[0].kind, null);
+  assert.doesNotMatch(JSON.stringify(report), /private-note/);
+  delete trial.kind;
+  entry.attempts[0].usage.complete = 'true';
+  assert.equal(observeWorkRecords({ ...batch, jobs: [entry] }).usage.total, null);
+});
+
+test('外部の種別は台帳の件数に含めず、未知でも両CLIで実測を保持する', () => {
+  const entry = job('external');
+  const checked = { project, workId: entry.workId, verified: true };
+  for (const kind of [undefined, null, 'unexpected', 'infra-retry']) {
+    entry.external = [{ id: 'outside', role: 'local-review', state: 'completed', started: 12, ended: 18, kind }];
+    const { input, snapshots: [snapshot] } = projectWorkBatch(batch, [{ job: entry, checked }]);
+    assert.equal(input.jobs[0].external[0].kind, kind);
+    assert.equal(snapshot.infraRetries, 0);
+    assert.equal(snapshot.unknownKinds, 0);
+    for (const fromWork of [true, false]) {
+      const result = read(input.jobs, fromWork);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /unexpected/);
+      const [row] = JSON.parse(result.stdout).works;
+      assert.equal(row.trials.find(t => t.role === 'local-review').kind, kind === 'infra-retry' ? kind : null);
+      assert.equal(row.usage.observed.total, 15);
+    }
+  }
+});
+
 test('両CLIと親の投影は明示方式を保持し、役の欠落から方式を判定しない', () => {
   for (const marker of [{}, { reviewMode: 'four-source' }, { reviewMode: 'two-source' }]) {
     const entry = job('same', marker);

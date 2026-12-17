@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
 import { digest, validStart } from './work-trials.mjs';
-import { observationWorkKey, observeTeam } from './team-observation.mjs';
+import { observationWorkKey, observeTeam, trialKind, validTrialState, validateInventory } from './team-observation.mjs';
 
 const day = 86_400_000;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,8 +17,8 @@ export function projectLedger(work) {
   const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
   return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
     if (!validId(id) || !roles.includes(role) ||
-        (kind != null && !['initial', 'fix', 'infra-retry'].includes(kind)) ||
-        !['running', 'completed', 'failed', 'stopped'].includes(state) ||
+        (kind != null && trialKind(kind) === null) ||
+        !validTrialState(state) ||
         !Number.isSafeInteger(started) || (ended != null && !Number.isSafeInteger(ended))) {
       throw new Error('invalid ledger trial');
     }
@@ -62,8 +62,8 @@ const supplementary = new Set([
 ]);
 
 export function observeWorkRecords(input) {
-  const { schemaVersion, scopeId, period, window, jobs, inventoryComplete = false, comparison, ...other } = input;
-  if (Object.keys(other).length || !Array.isArray(jobs) || typeof inventoryComplete !== 'boolean' ||
+  const { schemaVersion, scopeId, period, window, jobs, inventoryComplete, comparison, ...other } = input;
+  if (Object.keys(other).length || !Array.isArray(jobs) ||
       (period === undefined) === (window === undefined)) throw new Error('invalid work batch');
 
   const records = [];
@@ -77,23 +77,20 @@ export function observeWorkRecords(input) {
       missing.add(key);
       continue;
     }
-    if (ledger?.workId !== workId || Object.keys(measurement).some(name => !supplementary.has(name)) ||
-        (measurement.inventoryComplete !== undefined && typeof measurement.inventoryComplete !== 'boolean')) {
+    if (ledger?.workId !== workId || Object.keys(measurement).some(name => !supplementary.has(name))) {
       throw new Error('invalid work supplement');
     }
+    validateInventory(measurement.inventoryComplete);
     available.add(key);
     records.push({ project, work: projectLedger(ledger), measurement });
   }
   if ([...missing].some(key => available.has(key))) throw new Error('inconsistent ledger availability');
 
   // 同一原観測の照合をカテゴリや期間で分断しない。欠落した台帳の比較登録も未確認。
-  if (comparison !== undefined && (!record(comparison) ||
-      (comparison.inventoryComplete !== undefined && typeof comparison.inventoryComplete !== 'boolean'))) {
-    throw new Error('invalid comparison');
-  }
+  if (missing.size) validateInventory(inventoryComplete, comparison);
   const report = observeTeam({
     schemaVersion, scopeId, period: window === undefined ? period : scheduledPeriod(window),
-    records, inventoryComplete: inventoryComplete && !missing.size,
+    records, inventoryComplete: missing.size ? false : inventoryComplete,
     comparison: missing.size && comparison ? { ...comparison, inventoryComplete: false } : comparison,
   });
   const issues = [...missing].sort().map(work => ({ work, reason: 'ledger-unavailable' }));

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { finish, reviewModeOf, sameReviewMode, validId } from './work.mjs';
 import { digest } from './work-trials.mjs';
 import { sha256 } from './target.mjs';
-import { observationWorkKey, usageInput, modelInput, normalizeRecord } from './team-observation.mjs';
+import { observationWorkKey, usageInput, modelInput, normalizeRecord, validateInventory } from './team-observation.mjs';
 import { projectLedger } from './work-observation.mjs';
 import { reviewObservation } from './review-observation.mjs';
 
@@ -550,8 +550,10 @@ function holdCopies({ job, snapshot }, withheld) {
 // 仕事単位で窓が欠ければ、役別の時間と比較も期間全体で未確定にする。
 export function projectWorkBatch(batch, selected) {
   check(Array.isArray(selected) && selected.length > 0);
+  validateInventory(batch.inventoryComplete, batch.comparison);
   // 保存時に消える方式や試行もすべて検査する。保存内容・投影結果・保留する原観測が一致した写しだけをまとめる。
   const entries = selected.map(source => {
+    validateInventory(source.job.inventoryComplete);
     const withheld = new Set();
     const value = project(source.job, source.checked, withheld);
     return { source, value, withheld: [...withheld].sort() };

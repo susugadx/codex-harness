@@ -17,6 +17,18 @@ const classification = (value, values) => {
   return value;
 };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const optionalBoolean = value => value === undefined || typeof value === 'boolean';
+
+// 窓や台帳の欠測で false に上書きする入口でも、元の申告を先に検査する。
+export function validateInventory(value, comparison) {
+  if (!optionalBoolean(value)) throw new Error('invalid inventory flag');
+  if (comparison !== undefined && (!object(comparison) || !optionalBoolean(comparison.inventoryComplete))) {
+    throw new Error('invalid comparison plan');
+  }
+}
+
+export const trialKind = value => allowed(value, ['initial', 'fix', 'infra-retry']);
+export const validTrialState = value => ['running', 'completed', 'failed', 'stopped'].includes(value);
 const hash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export function observationWorkKey(project, workId) {
   if (!digest(project) || !validId(workId)) throw new Error('invalid work identity');
@@ -77,7 +89,7 @@ export function usageInput(source) {
     if (!object(row)) return null;
     const id = typeof row.id === 'string' && digest(row.id.toLowerCase()) ? row.id.toLowerCase() : null;
     if (source.mode === 'events') return { id, at: quantity(row.at), counts: pickCounts(row.counts) };
-    if (row.sameGeneration !== undefined && typeof row.sameGeneration !== 'boolean') throw new Error('invalid generation flag');
+    if (!optionalBoolean(row.sameGeneration)) throw new Error('invalid generation flag');
     return {
       id, from: quantity(row.from), to: quantity(row.to), sameGeneration: row.sameGeneration,
       counterGeneration: row.counterGeneration == null ? null :
@@ -111,8 +123,7 @@ export function modelInput(meta) {
 
 function run(attempt, meta) {
   const { started, ended = null, state } = attempt;
-  if (!validId(attempt.id) || !timestamp(started) ||
-      !['running', 'completed', 'failed', 'stopped'].includes(state) ||
+  if (!validId(attempt.id) || !timestamp(started) || !validTrialState(state) ||
       (state === 'running' ? ended !== null : !timestamp(ended) || ended < started)) {
     throw new Error('invalid trial in work record');
   }
@@ -136,7 +147,7 @@ function run(attempt, meta) {
   const { model, effort, speed } = modelInput(meta);
   const trial = {
     id: attempt.id, role: attempt.role, state, started, ended, observedThrough, activeMs, waitingMs,
-    kind: allowed(attempt.kind, ['initial', 'fix', 'infra-retry']),
+    kind: trialKind(attempt.kind),
     targetId,
     parent: meta?.parent ?? null, model, modelEvidence: model ? hash(meta.modelEvidence) : null,
     effort: model ? effort : null, speed: model ? speed : null,
@@ -166,7 +177,7 @@ export function normalizeRecord(record) {
       !Array.isArray(work.attempts) || !object(measurement)) {
     throw new Error('invalid work record');
   }
-  if (measurement.isolated !== undefined && typeof measurement.isolated !== 'boolean') throw new Error('invalid isolation flag');
+  if (!optionalBoolean(measurement.isolated)) throw new Error('invalid isolation flag');
   if (measurement.match != null && !digest(measurement.match)) throw new Error('invalid comparison reference');
   if (measurement.quality !== undefined && !object(measurement.quality)) throw new Error('invalid quality observation');
   const extras = measurement.attempts ?? [];
@@ -213,6 +224,7 @@ export function normalizeRecord(record) {
     category: classification(measurement.category, ['product', 'harness']),
     difficulty: classification(measurement.difficulty, classes),
     acceptedAt, acceptedTarget: acceptedAt === null ? null : measurement.acceptedTarget,
+    // 旧 records は網羅欄が不明でも実測を残す。新しく投影する申告は入口で検査する。
     complete: measurement.inventoryComplete === true,
     outcome: classification(measurement.outcome, outcomes.slice(2)) ?? 'unknown',
     outcomeHistory: outcomeHistory(measurement.outcomeHistory, work.start),
@@ -541,8 +553,7 @@ function comparison(works, plan, inventoryComplete, { reusedMatches, assignedPla
   if (plan === undefined) return null;
   const { base, candidate, minPairs, followupMs, inventoryComplete: comparisonInventoryComplete } = plan ?? {};
   if (!supportedPlans.some(([a, b]) => base === a && candidate === b) ||
-      !Number.isSafeInteger(minPairs) || minPairs < 2 || !timestamp(followupMs) || followupMs === 0 ||
-      (comparisonInventoryComplete !== undefined && typeof comparisonInventoryComplete !== 'boolean')) {
+      !Number.isSafeInteger(minPairs) || minPairs < 2 || !timestamp(followupMs) || followupMs === 0) {
     throw new Error('invalid comparison plan');
   }
   const named = works.filter(work => {
@@ -649,9 +660,10 @@ function periodAcceptance(work, period) {
 export function observeTeam(input) {
   const { schemaVersion, scopeId, period, records, inventoryComplete = false } = input ?? {};
   if (schemaVersion !== 1 || !digest(scopeId) || !timestamp(period?.start) || !timestamp(period?.end) ||
-      period.start >= period.end || !Array.isArray(records) || typeof inventoryComplete !== 'boolean') {
+      period.start >= period.end || !Array.isArray(records)) {
     throw new Error('invalid observation input');
   }
+  validateInventory(inventoryComplete, input.comparison);
   const byWork = new Map();
   for (const record of records) {
     const work = normalizeRecord(record);

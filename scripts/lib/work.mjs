@@ -123,6 +123,16 @@ function minimumMissing(attempts, budget, target) {
   return targets.size ? minimum : missingChecks(attempts, budget, latest);
 }
 
+// every と map は空きを飛ばす。予約で検証した値だけを判定と記録に使う。
+function reservationEntries(values, normalize) {
+  const entries = [];
+  for (let i = 0, length = values.length; i < length; i++) {
+    if (!Object.hasOwn(values, i)) throw new Error('missing reservation entry');
+    entries.push(normalize(values[i]));
+  }
+  return entries;
+}
+
 // agent は親が実際の担当に割り当てる一貫した識別子。OS の隔離や本人性の証明は行わない。
 export function reserve(work, {
   id, role, agent, task = role, kind = 'initial', writes = [], checkout = 'shared', dependsOn = [], progress, targetId,
@@ -145,11 +155,14 @@ export function reserve(work, {
   latest.delete(taskKey(role, task));
   const target = checks.includes(role) ? targetId : undefined;
   const ready = currentDependencies(attempts, latest, target);
-  if (!Array.isArray(dependsOn) || !dependsOn.every(dep => ready.has(dep)))
-    throw new Error('dependency not completed');
-  const inherited = target ?? inputTarget(attempts, dependsOn);
+  if (!Array.isArray(dependsOn)) throw new Error('dependency not completed');
+  const dependencies = reservationEntries(dependsOn, dep => {
+    if (!ready.has(dep)) throw new Error('dependency not completed');
+    return dep;
+  });
+  const inherited = target ?? inputTarget(attempts, dependencies);
   if (inherited === null) throw new Error('dependency target mismatch');
-  const owners = writes.map(p => relativeName(p).toLowerCase());
+  const owners = reservationEntries(writes, p => relativeName(p).toLowerCase());
   const active = attempts.filter(a => a.state === 'running');
   if (active.length >= budget.parallel) throw new Error('parallel limit reached');
   if (active.some(a => a.writes.some(w => owners.some(o => collides(w,o))))) throw new Error('overlapping ownership');
@@ -182,7 +195,7 @@ export function reserve(work, {
   if ((kind !== 'initial' || progress !== undefined) && (!digest(progress) || sameTask.some(a=>a.progress===progress)))
     throw new Error('new progress evidence required');
   const attempt = { id, role, agent, task, kind, writes: owners, checkout: checkout.toLowerCase(),
-    dependsOn: [...dependsOn], started: now, state: 'running', progress, targetId };
+    dependsOn: dependencies, started: now, state: 'running', progress, targetId };
   // 既存の不足を理由に無関係な予約を止めない。入力の交代による依存失効も含める。
   if ((budget.reviews !== undefined || budget.fixes !== undefined) &&
       (checks.includes(role) || sameTask.at(-1)?.state === 'completed' ||

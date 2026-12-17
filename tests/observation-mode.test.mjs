@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runObservation } from './helpers/observation-cli.mjs';
+import { directRecord, runObservation } from './helpers/observation-cli.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { externalReviews } from './helpers/review-input.mjs';
 import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
@@ -25,12 +25,8 @@ function job(workId, marker = {}, start = 10) {
   };
 }
 
-function direct({ project, ledger, workId, ...measurement }) {
-  return { project, work: ledger, measurement };
-}
-
 function read(jobs, fromWork = true) {
-  const input = fromWork ? { ...batch, jobs } : { ...batch, records: jobs.map(direct) };
+  const input = fromWork ? { ...batch, jobs } : { ...batch, records: jobs.map(directRecord) };
   return runObservation(input, fromWork ? ['--from-work'] : []);
 }
 
@@ -41,7 +37,7 @@ test('期間と仕事の網羅を両入口で区別し、受入までの欠測�
     const entry = { ...legacy, ...work };
     const header = { schemaVersion: 1, scopeId: batch.scopeId, period: batch.period, ...period };
     const { intake, ...report } = observeWorkRecords({ ...header, jobs: [entry] });
-    assert.deepEqual(report, observeTeam({ ...header, records: [direct(entry)] }));
+    assert.deepEqual(report, observeTeam({ ...header, records: [directRecord(entry)] }));
     const [row] = report.works;
     assert.equal(report.usage.total?.total ?? null, period.inventoryComplete ? 15 : null);
     assert.equal(row.usage.total?.total ?? null, period.inventoryComplete || work.inventoryComplete ? 15 : null);
@@ -100,12 +96,12 @@ test('旧記録の試行種別と利用量の被覆を網羅欄から推定し�
   for (const kind of [undefined, null, 'initial', 'fix', 'infra-retry']) {
     trial.kind = kind;
     const { intake, ...report } = observeWorkRecords({ ...batch, jobs: [entry] });
-    assert.deepEqual(report, observeTeam({ ...batch, records: [direct(entry)] }));
+    assert.deepEqual(report, observeTeam({ ...batch, records: [directRecord(entry)] }));
     assert.equal(report.works[0].trials[0].kind, kind ?? null);
   }
   trial.kind = 'private-note';
   assert.throws(() => projectLedger(entry.ledger), /invalid ledger trial/);
-  const report = observeTeam({ ...batch, records: [direct(entry)] });
+  const report = observeTeam({ ...batch, records: [directRecord(entry)] });
   assert.equal(report.works[0].trials[0].kind, null);
   assert.doesNotMatch(JSON.stringify(report), /private-note/);
   delete trial.kind;
@@ -170,7 +166,7 @@ test('方式の不正、同じ仕事の方式違い、対象外の役の試行�
   }
   for (const jobs of inputs) {
     assert.throws(() => observeWorkRecords({ ...batch, jobs }));
-    assert.throws(() => observeTeam({ ...batch, records: jobs.map(direct) }));
+    assert.throws(() => observeTeam({ ...batch, records: jobs.map(directRecord) }));
   }
   for (const fromWork of [false, true]) {
     const bad = read(inputs[2], fromWork);
@@ -262,6 +258,12 @@ test('投影前の照合で再開時の方式変更を拒み、E1はローカル
   }
 });
 
+function selectLedger(workId) {
+  return (ledger, previousLedger) => ({
+    job: { project, workId, ledger }, checked: { project, workId, previousLedger, verified: true }
+  });
+}
+
 test('台帳の写しをまとめる前にすべての方式を照合し、順序で矛盾を隠さない', () => {
   const workId = 'saved';
   const valid = newWork(workId, { reviewMode: 'two-source' }, 10);
@@ -269,9 +271,7 @@ test('台帳の写しをまとめる前にすべての方式を照合し、順�
   changed.reviewMode = 'two-source';
   const unmarked = { workId, start: 10, attempts: [] };
   const invalid = { ...unmarked, reviewMode: undefined };
-  const select = (ledger, previousLedger) => ({
-    job: { project, workId, ledger }, checked: { project, workId, previousLedger, verified: true }
-  });
+  const select = selectLedger(workId);
   for (const [normal, altered] of [[valid, changed], [unmarked, invalid]]) {
     for (const row of [x => select(x, normal), x => select(normal, x)]) {
       const first = row(normal), other = row(altered);
@@ -405,9 +405,7 @@ test('方式が列挙されない同一仕事の写しも現在と再開時の�
   const workId = 'mode-copy';
   const plain = { workId, start: 10, attempts: [] };
   const hidden = mode => Object.defineProperty({ ...plain }, 'reviewMode', { value: mode });
-  const select = (ledger, previousLedger) => ({
-    job: { project, workId, ledger }, checked: { project, workId, previousLedger, verified: true }
-  });
+  const select = selectLedger(workId);
   for (const [a, b] of [[plain, hidden('two-source')], [hidden('four-source'), plain],
     [hidden('two-source'), hidden('four-source')]]) {
     for (const [first, second] of [[a, b], [b, a]]) {

@@ -222,6 +222,16 @@ test('strict comparison evidence and candidate key survive projection, unavailab
   assert.ok(report.candidate?.key);
   assert.deepEqual(report.candidate, original.candidate);
   assert.deepEqual(report.trends.cohorts, []);
+  const { inventoryComplete, ...plan } = comparison;
+  for (const [periodComplete, registration, eligible] of [
+    [true, {}, true], [false, {}, false],
+    [true, { inventoryComplete: false }, false], [false, { inventoryComplete: true }, true],
+  ]) {
+    const input = { ...data, inventoryComplete: periodComplete, comparison: { ...plan, ...registration } };
+    const result = observeWorkRecords(input);
+    assert.equal(result.candidate?.key ?? null, eligible ? report.candidate.key : null);
+    assert.equal(result.usage.total?.total ?? null, periodComplete ? 68 : null);
+  }
   const partial = observeWorkRecords({ ...data, jobs: [...jobs, { project, workId: 'missing', ledger: null }] });
   assert.equal(partial.candidate, null);
   assert.equal(partial.comparison.overall.reduction, null);

@@ -9,6 +9,10 @@ const interval = (n, from, to, before, after, sameGeneration = true) => ({ id: i
 const run = (rows, options = {}) => ({ started: 0, ended: 100, usage: { source: 'codex-turn', scope: 'exclusive', complete: true, mode: 'events', rows, ...options } });
 const cumulativeRun = (started, ended, rows, options) => ({ ...run(rows, { mode: 'cumulative', ...options }), started, ended });
 
+// scope の省略と明示的な undefined は run の既定値への作用が異なる。
+const cumulativeWindow = (started, ended) => rows => cumulativeRun(started, ended, rows);
+const scopedWindow = (started, ended) => (rows, scope) => cumulativeRun(started, ended, rows, { scope });
+
 test('same origin reimport counts once, failed separate run remains additive', () => {
   const e = event(1, 20, 100, 20);
   const [a, b] = measureUsage([run([e, { ...e, id: e.id.toUpperCase() }]), run([event(2, 30, 20, 10)])], null);
@@ -88,7 +92,7 @@ test('a single owner can complete optional subcounts of a matched continuous ori
   const whole = { ...interval(1, 110, 130, 10, 30), before: c(10, 5, 2, 1), after: c(30, 15, 8, 4), counterGeneration: key };
   const sparse = { ...whole, before: { input: 10, output: 5 }, after: c(30, 15, null, null) };
   const tail = { ...interval(2, 130, 136, 0, 6), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 136, rows, { scope });
+  const timed = scopedWindow(110, 136);
   const child = (...rows) => timed([...rows, tail], 'exclusive');
   const parent = (...rows) => timed(rows, 'inclusive');
   const expected = { input: 26, output: 10, cachedInput: 6, reasoning: 3, total: 36 };
@@ -725,7 +729,7 @@ test('a malformed point cannot reserve interval coverage or supply a counter rea
 
 test('a malformed generation cannot claim coverage of an independent interval', () => {
   const good = { ...interval(1, 110, 140, 0, 20), counterGeneration: id(901) };
-  const timed = rows => cumulativeRun(110, 140, rows);
+  const timed = cumulativeWindow(110, 140);
   const evaluate = rows => measureUsage([timed(rows)], null)[0];
   for (const partial of [interval(2, 115, 135, 1, 7), interval(2, 115, null, 1, 7),
     interval(2, null, 135, 1, 7), interval(2, null, null, 1, 7)]) {
@@ -983,11 +987,17 @@ test('event coverage datum cannot turn a cumulative interval into a confirmed ze
 });
 
 
+function overlappingIntervals() {
+  return {
+    a: interval(1, 100, 120, 0, 20),
+    b: interval(2, 110, 130, 10, 30),
+    disjoint: interval(3, 135, 145, 30, 36),
+  };
+}
+
 test('a shared counter does not count overlapping origins owned by different children', () => {
-  const a = interval(1, 100, 120, 0, 20);
-  const b = interval(2, 110, 130, 10, 30);
-  const disjoint = interval(3, 135, 145, 30, 36);
-  const timed = (rows, scope) => cumulativeRun(90, 150, rows, { scope });
+  const { a, b, disjoint } = overlappingIntervals();
+  const timed = scopedWindow(90, 150);
   const childA = timed([a], 'exclusive');
   const childB = timed([b, disjoint], 'exclusive');
   const period = { start: 100, end: 145 };
@@ -1005,7 +1015,7 @@ test('a shared counter does not count overlapping origins owned by different chi
 test('shared cumulative owners compare internal points before accepting one exclusive origin', () => {
   const shared = interval(1, 100, 140, 0, 40);
   const point = (n, value) => ({ id: id(n), from: 110, to: null, before: c(value, 0), after: null, sameGeneration: false });
-  const timed = (rows, scope) => cumulativeRun(100, 140, rows, { scope });
+  const timed = scopedWindow(100, 140);
   const evaluate = value => measureUsage([
     timed([shared, point(2, 5)], 'inclusive'),
     timed([shared, point(3, value)], 'inclusive'),
@@ -1023,29 +1033,26 @@ test('shared cumulative owners compare internal points before accepting one excl
 
 
 test('cross-owner overlap survives period or acceptance clipping and missing counts', () => {
-  const a = interval(1, 100, 120, 0, 20);
-  const b = interval(2, 110, 130, 10, 30);
-  const disjoint = interval(3, 135, 145, 30, 36);
-  const timed = (rows, scope) => cumulativeRun(90, 150, rows, { scope });
+  const { a, b, disjoint } = overlappingIntervals();
+  const timed = scopedWindow(90, 150);
   const evaluate = (first, period, cutoffs) => measureUsage([
     timed([first, b, disjoint], 'inclusive'), timed([first], 'exclusive'), timed([b, disjoint], 'exclusive'),
   ], period, cutoffs);
-  for (const [first, period, cutoffs] of [
-    [a, { start: 108, end: 145 }],
-    [a, { start: 100, end: 125 }],
-    [a, null, [150, 150, 125]],
-    [{ ...a, before: c(null, 0) }, { start: 100, end: 145 }],
-    [{ ...a, before: null }, { start: 100, end: 145 }],
-    [{ ...a, before: undefined }, { start: 100, end: 145 }],
-    [{ ...a, after: null }, { start: 100, end: 145 }],
+  for (const [[first, period, cutoffs], expected, origins] of [
+    [[a, { start: 108, end: 145 }], 6, [disjoint.id]],
+    [[a, { start: 100, end: 125 }], null, []],
+    [[a, null, [150, 150, 125]], null, []],
+    [[{ ...a, before: c(null, 0) }, { start: 100, end: 145 }], 6, [disjoint.id]],
+    [[{ ...a, before: null }, { start: 100, end: 145 }], 6, [disjoint.id]],
+    [[{ ...a, before: undefined }, { start: 100, end: 145 }], 6, [disjoint.id]],
+    [[{ ...a, after: null }, { start: 100, end: 145 }], 6, [disjoint.id]],
   ]) {
     const [, childA, childB] = evaluate(first, period, cutoffs);
     assert.ok(childA.reasons.includes('overlap'));
     assert.ok(childB.reasons.includes('overlap'));
     assert.deepEqual(childA.originIds, []);
-    const expected = period?.end === 145 ? 6 : null;
     assert.equal(childB.observed?.total ?? null, expected);
-    assert.deepEqual(childB.originIds, expected ? [disjoint.id] : []);
+    assert.deepEqual(childB.originIds, origins);
   }
 });
 
@@ -1054,7 +1061,7 @@ test('a verified generation ties different raw intervals across multiple owners'
   const inner = interval(2, 125, 153, 3, 33);
   const disjoint = interval(3, 170, 180, 41, 51);
   const point = (n, from, value) => ({ id: id(n), from, to: null, before: c(value, 0), after: null, sameGeneration: false });
-  const timed = (rows, scope) => cumulativeRun(115, 185, rows, { scope });
+  const timed = scopedWindow(115, 185);
   const tagged = row => ({ ...row, counterGeneration: id(999) });
   const evaluate = (peer, tag = tagged) => measureUsage([
     timed([outer, inner, point(4, 139, 17)].map(tag), 'inclusive'),
@@ -1076,7 +1083,7 @@ test('a verified generation ties different raw intervals across multiple owners'
 test('an excluded claimant can still establish that another allocation overlaps', () => {
   const a = interval(1, 100, 120, 0, 20);
   const b = interval(2, 110, 130, 10, 30);
-  const timed = (rows, scope) => cumulativeRun(90, 150, rows, { scope });
+  const timed = scopedWindow(90, 150);
   const parent = timed([a, b], 'inclusive');
   const childA = timed([a], 'exclusive');
   const childB = timed([b], 'exclusive');
@@ -1095,7 +1102,7 @@ test('overlapping intervals with different origins do not authorize propagation 
   const bridge = interval(3, 125, 155, 7, 55);
   const peerInterval = interval(4, 120, 170, 5, 60);
   const peerPoint = { id: id(5), from: 165, to: null, before: c(45, 0), after: null, sameGeneration: false };
-  const timed = (rows, scope) => cumulativeRun(100, 200, rows, { scope });
+  const timed = scopedWindow(100, 200);
   const evaluate = (parentBridge, competing) => measureUsage([
     timed([early, later, ...parentBridge], 'inclusive'),
     timed([early, peerInterval, peerPoint], 'inclusive'),
@@ -1118,7 +1125,7 @@ test('a cross-record endpoint conflict affects touching intervals but not later 
   const next = { ...interval(2, 120, 140, 20, 40), before: c(null, 0) };
   const independent = interval(3, 150, 160, 40, 45);
   const point = (from, before) => ({ id: id(4), from, to: null, before: c(before, 0), after: null, sameGeneration: false });
-  const timed = (rows, scope) => cumulativeRun(100, 160, rows, { scope });
+  const timed = scopedWindow(100, 160);
   const evaluate = observation => measureUsage([
     timed([first, next], 'inclusive'), timed([next, observation], 'inclusive'),
     timed([first, independent], 'exclusive'),
@@ -1139,7 +1146,7 @@ test('an exact shared endpoint links adjacent observations even if continuity wa
   const shared = interval(1, 120, 150, 0, 30);
   const adjacent = interval(2, 150, 166, 30, 46);
   const independent = interval(3, 172, 182, 46, 56);
-  const timed = (rows, scope) => cumulativeRun(110, 190, rows, { scope });
+  const timed = scopedWindow(110, 190);
   const evaluate = (from, input) => measureUsage([
     timed([shared, { id: id(4), from, to: null, before: c(input, 0), after: null, sameGeneration: false }], 'inclusive'),
     timed([shared, adjacent, independent], 'exclusive'),
@@ -1159,7 +1166,7 @@ test('a refuted shared anchor does not carry contradictory evidence into a later
   const peerRange = interval(3, 110, 166, 10, 80);
   const independent = interval(4, 174, 180, 90, 96);
   const point = (n, from, value) => ({ id: id(n), from, to: null, before: c(value, 0), after: null, sameGeneration: false });
-  const timed = (rows, scope) => cumulativeRun(90, 190, rows, { scope });
+  const timed = scopedWindow(90, 190);
   const evaluate = (shared, value) => measureUsage([
     timed([...shared, point(5, 120, 20), later], 'inclusive'),
     timed([...shared, peerRange, point(6, 120, value), point(7, 160, 75)], 'inclusive'),
@@ -1177,7 +1184,7 @@ test('a reset observation links exact endpoints across owners, including complem
   const reset = { ...interval(1, 110, 130, 50, 0, false), after: c(null, 0) };
   const adjacent = interval(2, 130, 150, 20, 43);
   const later = interval(3, 160, 165, 43, 48);
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   const evaluate = parentRows => measureUsage([
     timed(parentRows, 'inclusive'), timed([reset, adjacent, later], 'exclusive'),
   ], { start: 130, end: 165 })[1];
@@ -1196,7 +1203,7 @@ test('inclusive observations cannot certify independence for unlabelled overlapp
   const tagged = { ...interval(2, 130, 160, 20, 50), counterGeneration: key };
   const claimant = { ...interval(3, 115, 125, 5, 15), counterGeneration: key };
   const tail = { ...interval(4, 170, 176, 0, 6), counterGeneration: id(903) };
-  const timed = (rows, scope) => cumulativeRun(100, 180, rows, { scope });
+  const timed = scopedWindow(100, 180);
   const evaluate = (parentRows, other) => measureUsage([timed(parentRows, 'inclusive'), timed([original], 'exclusive'),
     timed([other, tail], 'exclusive')], null).map(result => result.originIds);
   assert.deepEqual(evaluate([original, tagged], claimant), [[], [], [tail.id]]);
@@ -1208,7 +1215,7 @@ test('inclusive observations cannot certify independence for unlabelled overlapp
 
 test('copies check continuity against scoped readings and resets within their own shared original', () => {
   const original = interval(1, 110, 140, 0, 30), tail = { ...interval(2, 150, 156, 40, 46), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(100, 165, rows, { scope });
+  const timed = scopedWindow(100, 165);
   const point = (n, value) => ({ id: id(n), from: 125, before: c(value, 0) });
   const reset = interval(5, 120, 125, 8, 13, false);
   for (const generation of [undefined, id(901)]) {
@@ -1229,7 +1236,7 @@ test('all claimant groups participate in overlap protection regardless of input 
   const a = interval(1, 100, 125, 0, 25);
   const b = interval(2, 120, 140, 20, 40);
   const conflicting = { id: id(3), from: 110, before: c(30, 0), sameGeneration: false };
-  const timed = (rows, scope) => cumulativeRun(90, 150, rows, { scope });
+  const timed = scopedWindow(90, 150);
   const parent = timed([a, b], 'inclusive');
   const copies = [timed([a, conflicting], 'exclusive'), timed([a], 'exclusive')];
   for (const claimants of [copies, [...copies].reverse()]) {
@@ -1243,7 +1250,7 @@ test('all claimant groups participate in overlap protection regardless of input 
 test('verified generation keys resolve overlaps and do not conflate distinct counters', () => {
   const a = { ...interval(1, 100, 125, 0, 25), counterGeneration: id(900) };
   const b = interval(2, 120, 140, 20, 40);
-  const timed = (rows, scope) => cumulativeRun(90, 150, rows, { scope });
+  const timed = scopedWindow(90, 150);
   const period = { start: 100, end: 140 };
   const runA = timed([a], 'exclusive');
   const same = measureUsage([runA, timed([{ ...b, counterGeneration: id(900) }], 'exclusive')], period);
@@ -1263,7 +1270,7 @@ test('verified generation keys resolve overlaps and do not conflate distinct cou
 test('same-time endpoints at a reset are reconciled independently by verified generation', () => {
   const first = { ...interval(1, 110, 150, 100, 130), counterGeneration: id(901) };
   const later = { ...interval(2, 150, 195, 2, 13), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 195, rows, { scope });
+  const timed = scopedWindow(110, 195);
   const origin = timed([first, later], 'exclusive');
   const period = { start: 110, end: 195 };
   const reset = measureUsage([origin], period)[0];
@@ -1280,7 +1287,7 @@ test('reimporting an original point keeps its verified counter evidence', () => 
   const scoped = { ...interval(1, 120, 155, 0, 35), counterGeneration: id(901) };
   const independent = interval(2, 165, 175, 60, 70);
   const point = { id: id(3), from: 140, before: c(40, 0), counterGeneration: scoped.counterGeneration };
-  const timed = (rows, scope) => cumulativeRun(110, 180, rows, { scope });
+  const timed = scopedWindow(110, 180);
   const primary = timed([scoped, independent], 'exclusive');
   const evidence = timed([point], 'inclusive');
   const period = { start: 120, end: 175 };
@@ -1296,7 +1303,7 @@ test('reimporting an original point keeps its verified counter evidence', () => 
 test('completing a key on the same original does not duplicate its interval', () => {
   const row = { ...interval(1, 110, 150, 5, 25), counterGeneration: id(901) };
   const earlierCopy = { ...row, counterGeneration: null };
-  const timed = rows => cumulativeRun(110, 150, rows);
+  const timed = cumulativeWindow(110, 150);
   const period = { start: 110, end: 150 };
   for (const copies of [[row, earlierCopy], [earlierCopy, row]]) {
     const result = measureUsage([timed(copies)], period)[0];
@@ -1315,7 +1322,7 @@ test('an original with conflicting values still supplies a verified interval for
   const recorded = verified(interval(1, 110, 130, 0, 20));
   const competing = verified(interval(2, 120, 140, 10, 30));
   const changed = { ...recorded, after: c(21, 0) };
-  const timed = rows => cumulativeRun(110, 140, rows);
+  const timed = cumulativeWindow(110, 140);
   const period = { start: 110, end: 140 };
   for (const copies of [[recorded, changed], [changed, recorded]]) {
     const result = measureUsage([...copies.map(row => timed([row])), timed([competing])], period)[2];
@@ -1333,7 +1340,7 @@ test('a verified generation cannot decrease across disjoint reported intervals',
   const earlier = verified(interval(1, 110, 120, 0, 20));
   const later = verified(interval(2, 130, 140, 5, 15));
   const independent = { ...interval(3, 150, 160, 2, 9), counterGeneration: id(902) };
-  const timed = rows => cumulativeRun(100, 170, rows);
+  const timed = cumulativeWindow(100, 170);
   const period = { start: 100, end: 170 };
   const dispute = measureUsage([timed([earlier, independent]), timed([later])], period);
   assert.equal(dispute[0].observed.total, 7);
@@ -1349,7 +1356,7 @@ test('a missing endpoint only obscures intervals that it might overlap', () => {
   const earlier = interval(1, 110, 120, 0, 20);
   const later = interval(2, 140, 150, 45, 55);
   const incomplete = { ...interval(3, 130, 160, 25, 70), to: null };
-  const timed = rows => cumulativeRun(100, 170, rows);
+  const timed = cumulativeWindow(100, 170);
   const result = measureUsage([timed([earlier, later, incomplete])], { start: 100, end: 170 })[0];
   assert.equal(result.total, null);
   assert.equal(result.observed.total, 20);
@@ -1363,7 +1370,7 @@ test('start and end encodings of the same recorded point preserve its verified e
   const independent = interval(2, 165, 175, 60, 70);
   const began = { id: id(3), from: 140, before: c(40, 0), counterGeneration: key };
   const ended = { id: id(3), to: 140, after: c(40, 0), counterGeneration: key };
-  const timed = (rows, scope) => cumulativeRun(110, 180, rows, { scope });
+  const timed = scopedWindow(110, 180);
   const period = { start: 120, end: 175 };
   for (const points of [[began], [ended], [began, ended], [ended, began]]) {
     const records = points.map(point => timed([point], 'inclusive'));
@@ -1380,7 +1387,7 @@ test('later regressions in the same generation remain visible after an earlier c
   const lower = verified(interval(3, 130, 140, 5, 15));
   const last = verified(interval(4, 150, 160, 16, 19));
   const independent = { ...interval(5, 162, 167, 2, 11), counterGeneration: id(902) };
-  const timed = rows => cumulativeRun(100, 175, rows);
+  const timed = cumulativeWindow(100, 175);
   const period = { start: 100, end: 175 };
   const result = measureUsage([timed([first, middle, lower, last, independent])], period)[0];
   assert.equal(result.observed.total, 9);
@@ -1397,7 +1404,7 @@ test('a covering inclusive interval cannot hide conflicting scoped increments', 
   const earlier = verified(interval(1, 110, 120, 0, 20));
   const incompatible = verified(interval(2, 130, 140, 5, 15));
   const outer = verified(interval(3, 100, 150, 0, 35));
-  const timed = (rows, scope) => cumulativeRun(100, 150, rows, { scope });
+  const timed = scopedWindow(100, 150);
   const period = { start: 100, end: 150 };
   const evaluate = (later, cover) => measureUsage([
     timed([earlier], 'exclusive'), timed([later], 'exclusive'), ...cover,
@@ -1413,7 +1420,7 @@ test('a covering inclusive interval cannot hide conflicting scoped increments', 
 
 test('an independent counter remains usable when a different field conflicts at the same timestamp', () => {
   const key = id(901);
-  const timed = (rows, scope) => cumulativeRun(110, 180, rows, { scope });
+  const timed = scopedWindow(110, 180);
   const independent = interval(2, 168, 178, 70, 78);
   const period = { start: 120, end: 180 };
   for (const [stable, disputed] of [['input', 'output'], ['output', 'input']]) {
@@ -1441,7 +1448,7 @@ test('only a regression certain across disputed values constrains measured inter
   const range = (values, at, field, generation) => values.map((value, i) => ({
     id: id(i + 4), from: at, before: { [field]: value }, counterGeneration: generation,
   }));
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   const independent = { ...interval(3, 141, 147, 2, 8), counterGeneration: id(902) };
   for (const field of ['input', 'output', 'cachedInput', 'reasoning']) {
     const row = (before, after) => {
@@ -1478,7 +1485,7 @@ test('disputed paired readings constrain the remainder only as far as all candid
     const view = (at, start, witnesses) => {
       const row = { ...interval(1, 120, 130, 0, 0), counterGeneration: key,
         before: counts(...start), after: counts(start[0] + 2, start[1] + 2) };
-      const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+      const timed = scopedWindow(100, 170);
       return measureUsage([timed([row], 'exclusive'), ...witnesses.map((reading, i) =>
         timed([{ id: id(i + 2), from: at, before: values(...reading), counterGeneration: key }], 'inclusive'))],
       { start: 120, end: 130 })[0];
@@ -1504,7 +1511,7 @@ test('a missing generation key alone cannot justify different values at a local 
   const first = interval(1, 110, 130, 0, 20);
   const later = interval(2, 130, 150, 0, 10);
   const key = id(901);
-  const timed = rows => cumulativeRun(110, 150, rows);
+  const timed = cumulativeWindow(110, 150);
   const period = { start: 110, end: 150 };
   for (const rows of [[{ ...first, counterGeneration: key }, later], [first, { ...later, counterGeneration: key }]]) {
     const result = measureUsage([timed(rows)], period)[0];
@@ -1521,7 +1528,7 @@ test('verified coordinates preserve conflicting original endpoint evidence for n
   const later = { ...interval(2, 130, 150, 20, 40), counterGeneration: key };
   const copy = { ...first, after: c(21, 0) };
   const independent = interval(3, 155, 162, 60, 67);
-  const timed = (rows, scope) => cumulativeRun(105, 170, rows, { scope });
+  const timed = scopedWindow(105, 170);
   const period = { start: 130, end: 162 };
   const evaluate = row => measureUsage([
     timed([first], 'inclusive'), timed([row], 'inclusive'), timed([later, independent], 'exclusive'),
@@ -1554,7 +1561,7 @@ test('a numeric contradiction in an untagged parent leaves verified overlap plac
   const a = interval(1, 110, 150, 0, 40);
   const b = interval(2, 125, 145, 15, 35);
   const independent = interval(3, 160, 170, 41, 51);
-  const timed = (rows, scope) => cumulativeRun(105, 175, rows, { scope });
+  const timed = scopedWindow(105, 175);
   const parent = (...supplementary) => timed([a, b, ...supplementary], 'inclusive');
   const childB = timed([b, independent], 'exclusive');
   const point = { id: id(4), from: 150, before: c(41, 0) };
@@ -1576,7 +1583,7 @@ test('generation metadata cannot turn an unplaced cumulative interval into a poi
   const partial = {
     id: id(2), from: 125, before: c(15, 0), to: null, after: c(30, 0), counterGeneration: key,
   };
-  const timed = rows => cumulativeRun(110, 160, rows);
+  const timed = cumulativeWindow(110, 160);
   const period = { start: 110, end: 160 };
   for (const incomplete of [partial, { ...partial, counterGeneration: null },
     { ...partial, after: null, sameGeneration: true }]) {
@@ -1594,7 +1601,7 @@ test('complementary counts at a local endpoint constrain the subsequent interval
   const key = id(901);
   const first = { ...interval(1, 110, 130, 0, 10), after: c(10, 0, 8) };
   const later = { ...interval(2, 130, 150, 10, 15), before: c(10, 0, null), after: c(15, 0, 5) };
-  const timed = rows => cumulativeRun(110, 150, rows);
+  const timed = cumulativeWindow(110, 150);
   const period = { start: 110, end: 150 };
   for (const rows of [[{ ...first, counterGeneration: key }, later], [first, { ...later, counterGeneration: key }]]) {
     const result = measureUsage([timed(rows)], period)[0];
@@ -1608,7 +1615,7 @@ test('complementary counts at a local endpoint constrain the subsequent interval
 test('a shared original end can corroborate the next interval without linking their ranges', () => {
   const shared = { ...interval(1, 110, 130, 0, 10), after: c(10, 0, null) };
   const next = { ...interval(2, 130, 150, 10, 15), before: c(10, 0, null), after: c(15, 0, 5) };
-  const timed = (rows, scope) => cumulativeRun(110, 150, rows, { scope });
+  const timed = scopedWindow(110, 150);
   const period = { start: 130, end: 150 };
   const evaluate = cached => measureUsage([
     timed([shared, { id: id(3), from: 130, before: c(10, 0, cached) }], 'inclusive'),
@@ -1625,7 +1632,7 @@ test('a shared untagged point does not merge distinct reset generations across r
   const independent = { ...interval(3, 170, 177, 33, 40), counterGeneration: id(903) };
   const atStart = { id: id(4), from: 145, before: { output: 0 } };
   const atEnd = { id: id(4), to: 145, after: { output: 0 } };
-  const timed = rows => cumulativeRun(115, 180, rows);
+  const timed = cumulativeWindow(115, 180);
   const period = { start: 120, end: 180 };
   const evaluate = second => measureUsage([timed([first, atStart]), timed([atEnd, second, independent])], period);
   const ambiguous = evaluate(later);
@@ -1642,7 +1649,7 @@ test('a shared untagged point does not merge distinct reset generations across r
 test('a known endpoint can constrain its verified generation when the other timestamp is missing', () => {
   const key = id(901);
   const scoped = { ...interval(1, 110, 140, 0, 20), counterGeneration: key };
-  const timed = (rows, scope) => cumulativeRun(100, 150, rows, { scope });
+  const timed = scopedWindow(100, 150);
   const period = { start: 110, end: 140 };
   const evaluate = partial => measureUsage([timed([scoped], 'exclusive'), timed([partial], 'inclusive')], period)[0];
   const missingEnd = { id: id(2), from: 120, before: c(25, 0), after: c(35, 0), sameGeneration: true, counterGeneration: key };
@@ -1710,7 +1717,7 @@ test('one measured side with two clocks attests only that reading without contin
 test('an unkeyed supplemental point is evidence and occupies no interval', () => {
   const row = interval(1, 110, 140, 0, 30);
   const point = { id: id(2), from: 125, before: c(15, 0) };
-  const timed = rows => cumulativeRun(110, 140, rows);
+  const timed = cumulativeWindow(110, 140);
   const period = { start: 110, end: 140 };
   const verified = measureUsage([timed([row, point])], period)[0];
   assert.equal(verified.total.total, 30);
@@ -1727,7 +1734,7 @@ test('partial interval copies can supply a verified endpoint even if one copy om
   const only = interval(2, 150, 160, 40, 50);
   const partial = { id: id(3), from: 120, before: c(25, 0), after: c(50, 0), sameGeneration: true, counterGeneration: key };
   const omitted = { ...partial, counterGeneration: null };
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   const period = { start: 110, end: 160 };
   for (const copies of [[partial], [partial, omitted], [omitted, partial]]) {
     const result = measureUsage([
@@ -1743,7 +1750,7 @@ test('a boundary with two generations cannot be narrowed by a different record s
   const later = { ...interval(2, 130, 150, 0, 10), counterGeneration: id(902) };
   const point = { id: id(3), to: 130, after: { output: 0 } };
   const ambiguous = { id: id(4), from: 130, before: { input: 0 } };
-  const timed = (rows, scope) => cumulativeRun(100, 160, rows, { scope });
+  const timed = scopedWindow(100, 160);
   const period = { start: 110, end: 150 };
   const child = timed([first, point], 'exclusive');
   const evaluate = rows => measureUsage([timed(rows, 'inclusive'), child], period)[1];
@@ -1758,7 +1765,7 @@ test('conflict in the untimed value of an incomplete original does not erase its
   const only = interval(2, 150, 160, 40, 48);
   const partial = { id: id(3), from: 120, before: c(25, 0), after: c(35, 0), sameGeneration: true, counterGeneration: key };
   const copy = { ...partial, after: c(36, 0) };
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   const period = { start: 110, end: 160 };
   for (const evidence of [[partial], [partial, copy], [copy, partial]]) {
     const result = measureUsage([
@@ -1773,7 +1780,7 @@ test('conflict in the untimed value of an incomplete original does not erase its
 test('a dated counter reading can identify its generation independently of the missing side', () => {
   const key = id(901), observed = { ...interval(1, 110, 140, 0, 20), counterGeneration: key };
   const other = { ...interval(2, 145, 151, 0, 6), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(100, 160, rows, { scope });
+  const timed = scopedWindow(100, 160);
   for (const side of ['start', 'end']) {
     const endpoint = (value, generation) => ({ id: id(3), counterGeneration: generation,
       ...(side === 'start' ? { from: 120, before: c(value, 0), after: c(26, 0) }
@@ -1803,7 +1810,7 @@ test('an invalid opposite snapshot cannot suppress a known endpoint on a verifie
   const key = id(901);
   const scoped = { ...interval(1, 110, 140, 0, 20), counterGeneration: key };
   const malformed = { ...interval(2, 120, 145, 25, 30), after: c(30, 0, 31), counterGeneration: key };
-  const timed = (rows, scope) => cumulativeRun(100, 150, rows, { scope });
+  const timed = scopedWindow(100, 150);
   const period = { start: 110, end: 140 };
   const evaluate = row => measureUsage([timed([scoped], 'exclusive'), timed([row], 'inclusive')], period)[0];
   assert.equal(evaluate(malformed).observed, null);
@@ -1815,7 +1822,7 @@ test('a partial exclusive claim bounds its unknown side by its own trial window'
   const complete = { ...interval(1, 110, 140, 0, 30), counterGeneration: key };
   const withStart = { id: id(2), from: 120, before: c(10, 0), sameGeneration: true, counterGeneration: key };
   const withEnd = { id: id(3), to: 130, after: c(20, 0), sameGeneration: true, counterGeneration: key };
-  const timed = rows => cumulativeRun(100, 170, rows);
+  const timed = cumulativeWindow(100, 170);
   const period = { start: 110, end: 165 };
   const evaluate = partial => measureUsage([timed([complete]), timed([partial])], period)[0];
   for (const claim of [withStart, withEnd]) {
@@ -1849,7 +1856,7 @@ test('a malformed generation cannot borrow the key of a verified copy', () => {
     { id: id(3), from: 120, before: c(10, 0), after: c(30, 0), sameGeneration: true, counterGeneration: key },
     { ...interval(4, 120, 145, 10, 30), counterGeneration: key },
   ];
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   const period = { start: 110, end: 160 };
   for (const genuine of sources) {
     const evaluate = counterGeneration => measureUsage([
@@ -1870,7 +1877,7 @@ test('a malformed generation cannot borrow the key of a verified copy', () => {
 test('a point inside the only verified local generation constrains the interval', () => {
   const verified = { ...interval(1, 110, 140, 0, 20), counterGeneration: id(901) };
   const point = { id: id(2), from: 125, before: c(25, 0) };
-  const timed = rows => cumulativeRun(100, 150, rows);
+  const timed = cumulativeWindow(100, 150);
   const period = { start: 110, end: 140 };
   assert.equal(measureUsage([timed([verified, point])], period)[0].observed, null);
   const consistent = { ...point, before: c(15, 0) };
@@ -1979,7 +1986,7 @@ test('disagreement on generation cannot remove a verified interval from overlap 
   const first = { ...interval(1, 110, 130, 0, 20), counterGeneration: id(901) };
   const dispute = { ...first, counterGeneration: id(902) };
   const claimant = interval(2, 120, 140, 10, 30);
-  const timed = rows => cumulativeRun(100, 150, rows);
+  const timed = cumulativeWindow(100, 150);
   const period = { start: 105, end: 145 };
   const evaluate = key => measureUsage([
     timed([first]), timed([dispute]), timed([{ ...claimant, counterGeneration: key }]),
@@ -2000,7 +2007,7 @@ test('a locally disproved interval cannot assign its generation to an internal p
   const point = { id: id(2), from: 135, before: c(80, 0) };
   const target = { ...interval(3, 160, 175, 45, 55), counterGeneration: key };
   const independent = { ...interval(4, 178, 185, 0, 7), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 190, rows, { scope });
+  const timed = scopedWindow(110, 190);
   const period = { start: 115, end: 190 };
   const evaluate = (range, observation) => measureUsage([
     timed([range, observation], 'inclusive'), timed([target, independent], 'exclusive'),
@@ -2016,7 +2023,7 @@ test('a disputed point cannot certify that a local contradiction belongs to anot
   const point = { id: id(1), from: 130, before: c(50, 0) };
   const scoped = { ...interval(2, 110, 150, 0, 30), counterGeneration: id(903) };
   const later = { ...interval(3, 155, 165, 30, 39), counterGeneration: scoped.counterGeneration };
-  const timed = (rows, scope) => cumulativeRun(105, 170, rows, { scope });
+  const timed = scopedWindow(105, 170);
   const period = { start: 110, end: 165 };
   const first = { ...point, counterGeneration: id(901) };
   const second = { ...point, counterGeneration: id(902) };
@@ -2035,14 +2042,21 @@ test('a disputed point cannot certify that a local contradiction belongs to anot
 });
 
 
-test('a known interior contradiction also disproves local generation coverage', () => {
+function disputedGeneration() {
   const key = id(901);
-  const range = { ...interval(1, 120, 145, 25, 45), counterGeneration: key };
+  return {
+    key,
+    range: { ...interval(1, 120, 145, 25, 45), counterGeneration: key },
+    interior: { id: id(3), from: 135, before: c(80, 0) },
+    target: { ...interval(4, 160, 175, 60, 75), counterGeneration: key },
+    independent: { ...interval(5, 178, 185, 0, 7), counterGeneration: id(902) },
+  };
+}
+
+test('a known interior contradiction also disproves local generation coverage', () => {
+  const { key, range, interior: unknown, target, independent } = disputedGeneration();
   const conflicting = { id: id(2), from: 130, before: c(60, 0), counterGeneration: key };
-  const unknown = { id: id(3), from: 135, before: c(80, 0) };
-  const target = { ...interval(4, 160, 175, 60, 75), counterGeneration: key };
-  const independent = { ...interval(5, 178, 185, 0, 7), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 190, rows, { scope });
+  const timed = scopedWindow(110, 190);
   const period = { start: 115, end: 190 };
   const evaluate = point => measureUsage([
     timed([range, conflicting, point], 'inclusive'), timed([target, independent], 'exclusive'),
@@ -2060,7 +2074,7 @@ test('a partially dated copy cannot revoke a confirmed interval position', () =>
   const claim = { ...interval(2, 120, 150, 10, 40), counterGeneration: key };
   const missingEnd = { ...a, to: null };
   const missingStart = { ...a, from: null };
-  const timed = rows => cumulativeRun(105, 160, rows);
+  const timed = cumulativeWindow(105, 160);
   const period = { start: 110, end: 150 };
   for (const copies of [[a, missingEnd], [missingEnd, a], [missingStart, a]]) {
     const result = measureUsage([...copies.map(row => timed([row])), timed([claim])], period)[2];
@@ -2090,13 +2104,9 @@ test('a known endpoint inside its own trial remains evidence if its other endpoi
 
 
 test('authoritative evidence from another record can disprove local generation coverage before inference', () => {
-  const key = id(901);
-  const range = { ...interval(1, 120, 145, 25, 45), counterGeneration: key };
+  const { key, range, interior: unknown, target, independent } = disputedGeneration();
   const conflicting = { id: id(2), from: 130, before: c(60, 0), counterGeneration: key };
-  const unknown = { id: id(3), from: 135, before: c(80, 0) };
-  const target = { ...interval(4, 160, 175, 60, 75), counterGeneration: key };
-  const independent = { ...interval(5, 178, 185, 0, 7), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 190, rows, { scope });
+  const timed = scopedWindow(110, 190);
   const period = { start: 115, end: 190 };
   const evaluate = (point, testimony) => measureUsage([
     timed([range, point], 'inclusive'), timed(testimony, 'inclusive'), timed([target, independent], 'exclusive'),
@@ -2163,7 +2173,7 @@ test('a shared original point inside two separate claims keeps their overlap una
   const b = interval(2, 125, 150, 15, 40);
   const independent = interval(3, 155, 165, 50, 60);
   const point = { id: id(4), from: 130, before: c(20, 0) };
-  const timed = rows => cumulativeRun(105, 170, rows);
+  const timed = cumulativeWindow(105, 170);
   const period = { start: 110, end: 165 };
   const evaluate = right => measureUsage([timed([a, point]), timed([b, independent, right])], period);
   const overlap = evaluate(point);
@@ -2183,13 +2193,9 @@ test('a shared original point inside two separate claims keeps their overlap una
 
 
 test('exact endpoint evidence can disprove a range before an interior point borrows its generation', () => {
-  const key = id(901);
-  const disputed = { ...interval(1, 120, 145, 25, 45), counterGeneration: key };
+  const { key, range: disputed, interior, target, independent } = disputedGeneration();
   const bound = { id: id(2), from: 145, before: c(60, 0) };
-  const interior = { id: id(3), from: 135, before: c(80, 0) };
-  const target = { ...interval(4, 160, 175, 60, 75), counterGeneration: key };
-  const independent = { ...interval(5, 178, 185, 0, 7), counterGeneration: id(902) };
-  const timed = (rows, scope) => cumulativeRun(110, 190, rows, { scope });
+  const timed = scopedWindow(110, 190);
   const period = { start: 115, end: 190 };
   const evaluate = (end, point) => measureUsage([
     timed([disputed, point], 'inclusive'), timed([disputed, end], 'inclusive'),
@@ -2208,7 +2214,7 @@ test('exact endpoint evidence can disprove a range before an interior point borr
 test('an established local boundary carries subcounter constraints into its adjacent interval', () => {
   const first = { ...interval(1, 110, 120, 10, 12), before: c(10, 0, 8), after: c(12, 0, null) };
   const second = { ...interval(2, 120, 140, 12, 16), before: c(12, 0, null), after: c(16, 0, 5) };
-  const timed = rows => cumulativeRun(110, 140, rows);
+  const timed = cumulativeWindow(110, 140);
   const period = { start: 110, end: 140 };
   const conflict = measureUsage([timed([first, second])], period)[0];
   assert.equal(conflict.total, null);
@@ -2242,7 +2248,7 @@ test('an inadmissible reset marker cannot hide an established boundary contradic
   const right = { ...interval(2, 130, 150, 12, 16), before: c(12, 0, null), after: c(16, 0, 5) };
   const outside = { ...interval(3, 90, 130, 0, 12, false), after: c(12, 0, null) };
   const malformed = { ...outside, id: 'invalid' };
-  const timed = rows => cumulativeRun(100, 165, rows);
+  const timed = cumulativeWindow(100, 165);
   const period = { start: 130, end: 150 };
   for (const rows of [[left, right], [outside, left, right], [malformed, left, right]]) {
     const result = measureUsage([timed(rows)], period)[0];
@@ -2260,7 +2266,7 @@ test('a verified reset separates a local unlabelled endpoint before generation i
   const key = id(901), old = { ...interval(1, 110, 130, 0, 20), counterGeneration: key };
   const reset = interval(2, 128, 130, 12, 0, false), next = interval(3, 130, 150, 0, 10);
   const tail = { ...interval(4, 166, 172, 0, 6), counterGeneration: id(902) };
-  const timed = rows => cumulativeRun(110, 175, rows);
+  const timed = cumulativeWindow(110, 175);
   const view = (marker, later = next, other = []) => measureUsage([timed([old, ...marker, later]), timed([tail, ...other])],
     { start: 130, end: 175 }).map(row => row.originIds);
   assert.deepEqual(view([reset]), [[next.id], [tail.id]]);
@@ -2274,7 +2280,7 @@ test('a verified reset separates a local unlabelled endpoint before generation i
 test('only independently attributed endpoints can dispute either side of a confirmed reset', () => {
   const g = id(901), h = id(902);
   const tail = { ...interval(4, 156, 165, 0, 9), counterGeneration: h };
-  const timed = (rows, scope) => cumulativeRun(100, 170, rows, { scope });
+  const timed = scopedWindow(100, 170);
   for (const after of [true, false]) {
     const at = after ? 140 : 110;
     const old = { ...interval(1, 110, 140, after ? 100 : 5, after ? 130 : 30), counterGeneration: g };
@@ -2331,7 +2337,7 @@ test('an exact local endpoint connects a single known generation across a missin
   const key = id(901);
   const left = { ...interval(1, 110, 130, 10, 12), before: c(10, 0, 8), after: c(12, 0, null) };
   const right = { ...interval(2, 130, 150, 12, 16), before: c(12, 0, null), after: c(16, 0, 5) };
-  const timed = rows => cumulativeRun(110, 150, rows);
+  const timed = cumulativeWindow(110, 150);
   const period = { start: 110, end: 150 };
   for (const rows of [[{ ...left, counterGeneration: key }, right], [left, { ...right, counterGeneration: key }]]) {
     assert.equal(measureUsage([timed(rows)], period)[0].total, null);
@@ -2359,7 +2365,7 @@ test('local adjacent mixed-label intervals keep bound constraints across the who
   const first = { ...interval(1, 110, 130, 10, 12), before: c(10, 0, 8), after: c(12, 0, null) };
   const middle = { ...interval(2, 130, 150, 12, 16), before: c(12, 0, null), after: c(16, 0, null) };
   const last = { ...interval(3, 150, 170, 16, 20), before: c(16, 0, null), after: c(20, 0, 5) };
-  const timed = rows => cumulativeRun(110, 170, rows);
+  const timed = cumulativeWindow(110, 170);
   const period = { start: 110, end: 170 };
   const variants = [
     [first, { ...middle, counterGeneration: key }, last],
@@ -2385,7 +2391,7 @@ test('a verified point inside a claim supplies its possible overlap generation',
   const wide = interval(1, 110, 140, 0, 30);
   const narrow = { ...interval(2, 120, 135, 10, 25), counterGeneration: key };
   const point = { id: id(3), from: 125, before: c(15, 0), counterGeneration: key };
-  const timed = rows => cumulativeRun(105, 150, rows);
+  const timed = cumulativeWindow(105, 150);
   const period = { start: 110, end: 140 };
   const evaluate = (witness, scoped = narrow) => measureUsage([timed([wide, witness]), timed([scoped])], period);
   assert.ok(evaluate(point).every(result => result.observed === null && result.reasons.includes('overlap')));
@@ -2400,7 +2406,7 @@ test('a generation established at the local boundary supplies overlap evidence f
   const unkeyed = interval(1, 110, 140, 0, 30);
   const keyed = { ...interval(2, 140, 160, 30, 50), counterGeneration: key };
   const other = { ...interval(3, 120, 135, 10, 25), counterGeneration: key };
-  const timed = rows => cumulativeRun(105, 165, rows);
+  const timed = cumulativeWindow(105, 165);
   const period = { start: 110, end: 160 };
   const evaluate = candidate => measureUsage([timed([unkeyed, keyed]), timed([candidate])], period);
   const overlapping = evaluate(other);
@@ -2418,7 +2424,7 @@ test('a generation evidenced by another copy protects the exclusive placement fr
   const linked = { ...interval(2, 140, 160, 30, 50), counterGeneration: key };
   const other = { ...interval(3, 125, 135, 15, 25), counterGeneration: key };
   const unrelated = interval(4, 165, 175, 50, 55);
-  const timed = (rows, scope) => cumulativeRun(105, 180, rows, { scope });
+  const timed = scopedWindow(105, 180);
   const period = { start: 110, end: 175 };
   const evaluate = (copy, competitor) => measureUsage([
     timed([copy, linked], 'inclusive'), timed([claim], 'exclusive'), timed([competitor, unrelated], 'exclusive'),
@@ -2435,7 +2441,7 @@ test('a generation evidenced by another copy protects the exclusive placement fr
 test('a verified point checks the unlabelled local interval containing it', () => {
   const intervalUnderTest = interval(1, 110, 140, 0, 20);
   const point = { id: id(2), from: 125, before: c(25, 0), counterGeneration: id(901) };
-  const timed = rows => cumulativeRun(100, 145, rows);
+  const timed = cumulativeWindow(100, 145);
   const period = { start: 110, end: 140 };
   assert.equal(measureUsage([timed([intervalUnderTest, point])], period)[0].total, null);
   const coherent = { ...point, before: c(15, 0) };
@@ -2462,7 +2468,7 @@ test('a disputed coordinate cannot attest a remote generation across a gap', () 
   const source = { ...interval(1, 110, 130, 100, 105), counterGeneration: key };
   const later = { ...interval(2, 140, 151, 20, 31), counterGeneration: key };
   const independent = { ...interval(3, 160, 168, 0, 8), counterGeneration: id(903) };
-  const timed = (rows, scope) => cumulativeRun(105, 170, rows, { scope });
+  const timed = scopedWindow(105, 170);
   for (const side of ['from', 'to']) {
     const disputed = { id: source.id, before: c(100, 0), after: c(105, 0), counterGeneration: second };
     const evaluate = (at, first) => {
@@ -2481,7 +2487,7 @@ test('a partial copy cannot use another row to narrow the uncertain side within 
   const first = interval(1, 110, 120, 0, 10);
   const second = interval(2, 120, 130, 10, 20);
   const partial = { ...first, to: null };
-  const timed = rows => cumulativeRun(110, 130, rows);
+  const timed = cumulativeWindow(110, 130);
   const period = { start: 110, end: 130 };
   for (const copies of [[first, partial], [partial, first]]) {
     const result = measureUsage([timed([...copies, second])], period)[0];
@@ -2586,7 +2592,7 @@ test('conflicting copies retain their shared endpoint and withhold both dependen
   const left = interval(1, 100, 120, 0, 20), right = interval(2, 120, 140, 25, 45);
   const tail = { ...interval(3, 145, 151, 0, 6), counterGeneration: id(903) };
   const point = (value, key) => ({ id: id(4), from: 120, before: c(value, 0), counterGeneration: key });
-  const timed = rows => cumulativeRun(100, 155, rows);
+  const timed = cumulativeWindow(100, 155);
   const evaluate = (first, later, initial, last) =>
     prepareUsage([timed([first, initial]), timed([later, last, tail])]);
   const original = evaluate(left, right, point(20), point(25));
@@ -2612,7 +2618,7 @@ test('a shared point can compare touching edges without certifying other ranges'
   const left = interval(1, 110, 120, 0, 20), right = interval(2, 120, 140, 25, 45);
   const tail = { ...interval(3, 170, 176, 0, 6), counterGeneration: other };
   const point = { id: id(4), from: 120, before: { output: 0 } };
-  const timed = rows => cumulativeRun(100, 180, rows);
+  const timed = cumulativeWindow(100, 180);
   const report = (first, next, copy, extra = tail) => {
     const prepared = prepareUsage([timed([first, point]), timed([next, copy]), timed([extra])]);
     const day = prepared.measure({ start: 105, end: 178 });
@@ -2806,7 +2812,7 @@ test('an interior witness cannot establish a generation across a gap between unk
 
 test('isolated certified points check explicitly keyed intervals without lending their key to a gap', () => {
   const key = id(901), other = id(902);
-  const timed = rows => cumulativeRun(100, 175, rows);
+  const timed = cumulativeWindow(100, 175);
   const tail = { ...interval(8, 160, 166, 0, 6), counterGeneration: id(903) };
   for (const field of ['input', 'output', 'cachedInput', 'reasoning']) {
     const counts = (at, value) => {
@@ -2873,7 +2879,7 @@ test('the two ends of a shared reset corroborate only intervals on their respect
 test('matching reset coordinates retain independent evidence for each side when copies differ', () => {
   const reset = interval(1, 120, 130, 40, 25, false);
   const tail = { ...interval(4, 160, 166, 0, 6), counterGeneration: id(903) };
-  const timed = (rows, scope) => cumulativeRun(100, 175, rows, { scope });
+  const timed = scopedWindow(100, 175);
   for (const tagged of [true, false]) {
     const first = { ...interval(2, 105, 120, 20, 40), counterGeneration: tagged ? id(901) : undefined };
     const later = { ...interval(3, 130, 150, 25, 45), counterGeneration: tagged ? id(902) : undefined };
@@ -2920,7 +2926,7 @@ test('matching reset coordinates retain independent evidence for each side when 
 test('a partial copy preserves uncertainty even when a parent reports both coordinates', () => {
   const first = { ...interval(1, 110, 130, 0, 20), counterGeneration: id(901) };
   const later = { ...interval(2, 130, 150, 20, 40), counterGeneration: id(901) };
-  const timed = (rows, scope) => cumulativeRun(110, 150, rows, { scope });
+  const timed = scopedWindow(110, 150);
   for (const [given, adjacent, missing, known] of [[first, later, 'to', 'from'], [later, first, 'from', 'to']]) {
     const partial = { ...given, [missing]: null, sameGeneration: undefined };
     const view = (parents, copy = partial) => measureUsage([timed(parents, 'inclusive'), timed([copy, adjacent], 'exclusive')],
@@ -3059,9 +3065,8 @@ test('a reimport can claim a verified original interval without attesting contin
     [separate.id, tail.id]);
 });
 
-const cumulative = (rows, scope = 'exclusive', source = 'codex-counter') => ({
-  ...run(rows, { mode: 'cumulative', source, scope, complete: false }), started: 100, ended: 180,
-});
+const cumulative = (rows, scope = 'exclusive', source = 'codex-counter') =>
+  cumulativeRun(100, 180, rows, { source, scope, complete: false });
 
 function checkHeldOverlap(a, b, extra, safe) {
   for (const reverse of [false, true]) {
@@ -3124,9 +3129,12 @@ test('only distinct directly verified keys establish independence for overlappin
   const second = interval(2, 120, 140, 10, 30);
   const tail = interval(3, 145, 154, 30, 39);
   const key = id(901), other = id(902);
-  for (const a of [undefined, key, other]) for (const b of [undefined, key, other]) {
+  for (const [a, b, independent] of [
+    [undefined, undefined, false], [undefined, key, false], [undefined, other, false],
+    [key, undefined, false], [key, key, false], [key, other, true],
+    [other, undefined, false], [other, key, true], [other, other, false],
+  ]) {
     const x = { ...first, counterGeneration: a }, y = { ...second, counterGeneration: b };
-    const independent = a && b && a !== b;
     for (const reverse of [false, true]) {
       const records = [cumulative([x, x]), cumulative([y, tail])];
       if (reverse) records.reverse();
@@ -3221,7 +3229,7 @@ test('invalid pairs of clocks only withhold local intervals they might intersect
 
 test('local continuity checks known counters across missing totals in either direction', () => {
   const key = id(901), other = id(902);
-  const timed = rows => cumulativeRun(110, 170, rows);
+  const timed = cumulativeWindow(110, 170);
   const independent = { ...interval(5, 160, 170, 1, 8), counterGeneration: id(903) };
   for (const input of [true, false]) {
     const reading = (total, inner, opposite = 0) => input ? c(total, opposite, inner) : c(opposite, total, 0, inner);

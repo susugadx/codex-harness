@@ -833,12 +833,19 @@ test('usage cutoffs cannot replace a missing execution window, including other c
   }
 });
 
+const responseRows = () => [{ id: sha256('private-response'), at: 20, counts: { input: 20, output: 4 } }];
+
+function openEvents(rows, complete) {
+  const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete, rows };
+  const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
+  const external = { id: local.attemptId, role: source, state: 'running', targetId, started: 10, usage };
+  const original = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
+  return { original, usage, local };
+}
+
 test('completion alone cannot upgrade legacy open event coverage, even for empty rows', () => {
   for (const rows of [[], [{ id: sha256('x'), at: 20, counts: { input: 10, output: 2 } }]]) {
-    const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete: true, rows };
-    const external = { id: 'manual', role: source, state: 'running', targetId, started: 10, usage };
-    const original = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
-    const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
+    const { original, usage, local } = openEvents(rows, true);
     const complete = () => projectWork({ versions: [{ targetId, local }] }, original).job;
     const measure = () => observeWorkRecords({ ...batch(complete()), inventoryComplete: true }).usage;
     assert.equal(complete().external[0].state, 'completed');
@@ -878,11 +885,7 @@ test('a confirmed correction in the original response does not require a saved i
 });
 
 test('old open events and fresh verified coverage stay distinct across all three inputs', () => {
-  const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete: true,
-    rows: [{ id: sha256('private-response'), at: 20, counts: { input: 20, output: 4 } }] };
-  const external = { id: 'manual', role: source, state: 'running', targetId, started: 10, usage };
-  const jobWith = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
-  const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
+  const { original: jobWith, local } = openEvents(responseRows(), true);
   const turnUsage = evidence().turnUsage;
   for (const data of [
     { versions: [{ targetId, local: { ...local, responses: turnUsage } }] },
@@ -975,11 +978,7 @@ test('a corrected severity requires the matching confirmed disposition', () => {
 });
 
 test('new full verification supplements identical old rows without merging different sources or cutoffs', () => {
-  const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete: false,
-    rows: [{ id: sha256('private-response'), at: 20, counts: { input: 20, output: 4 } }] };
-  const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
-  const external = { id: local.attemptId, role: source, state: 'running', targetId, started: 10, usage };
-  const original = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
+  const { original, usage, local } = openEvents(responseRows(), false);
   const read = turnUsage => projectWork({ versions: [{ targetId, local }], turnUsage }, original).job;
   const turnUsage = evidence().turnUsage;
   assert.equal(read().external[0].usage.complete, false);
@@ -990,11 +989,7 @@ test('new full verification supplements identical old rows without merging diffe
 });
 
 test('a new partial copy does not conflict with missing coverage in the old open event list', () => {
-  const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete: true,
-    rows: [{ id: sha256('private-response'), at: 20, counts: { input: 20, output: 4 } }] };
-  const external = { id: 'manual', role: source, state: 'running', targetId, started: 10, usage };
-  const original = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
-  const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
+  const { original, usage, local } = openEvents(responseRows(), true);
   const data = { versions: [{ targetId, local }], turnUsage: { ...evidence().turnUsage, complete: false } };
   const projected = projectWork(data, original);
   const report = observeWorkRecords({ ...batch(projected.job), inventoryComplete: true });
@@ -1144,11 +1139,16 @@ test('legacy results with no finding summary retain only confirmed local evidenc
   assert.throws(observed, /conflicting/);
 });
 
-test('all saved targets are checked and older copies cannot undo a newer confirmed resolution', () => {
+function resolvedFinding() {
   const pending = item(1, null);
   pending.finding.targetId = prior;
   const first = record([pending], prior, true);
-  const last = record([item(1, 'fix', true)]);
+  const second = record([item(1, 'fix', true)]);
+  return { first, second };
+}
+
+test('all saved targets are checked and older copies cannot undo a newer confirmed resolution', () => {
+  const { first, second: last } = resolvedFinding();
   const versions = [{ targetId: prior }, { targetId }];
   const read = reviews => projectWork({ versions, reviews }).snapshot.review;
   const result = read([first, last]);
@@ -1179,10 +1179,7 @@ test('partial token components cannot exceed the recorded total, including E1 me
 });
 
 test('returning to a previous target preserves inspection order without assuming a missing result', () => {
-  const pending = item(1, null);
-  pending.finding.targetId = prior;
-  const first = record([pending], prior, true);
-  const second = record([item(1, 'fix', true)]);
+  const { first, second } = resolvedFinding();
   const versions = [{ targetId: prior }, { targetId }, { targetId: prior }];
   const read = (...reviews) => projectWork({ versions, reviews }).snapshot;
   const expected = read(first, second);

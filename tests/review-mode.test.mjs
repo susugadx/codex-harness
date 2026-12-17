@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ledgerDirectory } from './helpers/ledger-directory.mjs';
 import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { reviewObservation } from '../scripts/lib/review-observation.mjs';
 import { projectLedger } from '../scripts/lib/work-observation.mjs';
@@ -35,8 +35,7 @@ test('必須テスト名の空きは保存前も保存後も完了の証拠に�
 });
 
 test('明示した2経路は実施した検査だけを数え、台帳の再読込でも変わらない', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-mode-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'review-mode-');
   updateLedger(dir, () => newWork('release', { reviewMode: 'two-source', fixes: 1 }, 0));
   updateLedger(dir, work => {
     reserve(work, { id: 'dev', role: 'parent', agent: 'lead', writes: ['src'] }, 1);
@@ -84,8 +83,7 @@ test('予算に null を渡した場合は従来どおり予算省略と同じ',
 });
 
 test('作成・読込・更新から直接利用するときも途中の方式変更を拒否する', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'mode-at-use-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'mode-at-use-');
   const created = newWork('release', { reviewMode: 'four-source' }, 0);
   const updated = updateLedger(dir, () => structuredClone(created));
   const legacy = { ...created };
@@ -125,8 +123,7 @@ test('旧台帳と4経路の担当欠落を救済せず、不明な方式や役�
 });
 
 test('2経路の台帳は予約時も再読込後の終了時も親・実装・調査だけを認める', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'allowed-roles-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'allowed-roles-');
   const input = evidence();
   for (const role of ['parent', 'worker', 'explorer']) {
     reserve(input.work, { id: role, agent: role, role }, 1);
@@ -150,8 +147,7 @@ test('2経路の台帳は予約時も再読込後の終了時も親・実装・�
 });
 
 test('同じ仕事の保存では未記録と明示した4経路を相互変換しない', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'archived-work-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'archived-work-');
   for (const recorded of [false, true]) {
     const location = join(dir, recorded ? 'explicit' : 'old');
     const initial = { ...newWork('release', { reviewMode: 'four-source' }, 0) };
@@ -236,8 +232,7 @@ test('未確定の報告先は原入力に残し、確定した原文の対応�
 });
 
 test('開始時刻を欠く台帳を再読込しても2経路の0件を確定しない', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-mode-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'review-mode-');
   const input = evidence();
   delete input.work.start;
   updateLedger(dir, () => input.work);
@@ -394,8 +389,7 @@ test('2経路への誤混入では原所見を持ち越すが、対象外の検�
 });
 
 test('台帳の方式の書き換えを検出したときも、復旧まで元の方式で原文と実績範囲を保つ', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'original-mode-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'original-mode-');
   const mixed = fourSourceEvidence();
   mixed.work.reviewMode = 'two-source';
   const qa = mixed.roles[0];

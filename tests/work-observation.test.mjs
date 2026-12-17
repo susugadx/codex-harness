@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runObservation } from './helpers/observation-cli.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mjs';
+import { directRecord, runObservation } from './helpers/observation-cli.mjs';
 import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
@@ -35,8 +35,7 @@ function job(workId, value = 17, began = start + 10) {
 test('selected ledger projection and CLI preserve v1 keys, evidence, and private fields stay local', t => {
   const entry = job('private-job');
   entry.ledger.attempts[0].notes = 'private-note';
-  const dir = mkdtempSync(join(tmpdir(), 'observation-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'observation-');
   assert.equal(projectLedger(readLedger(dir)), null);
   writeFileSync(join(dir, 'work.json'), 'null');
   assert.throws(() => readLedger(dir), /invalid ledger/);
@@ -44,9 +43,8 @@ test('selected ledger projection and CLI preserve v1 keys, evidence, and private
   updateLedger(dir, () => entry.ledger);
   const work = projectLedger(readLedger(dir));
   assert.doesNotMatch(JSON.stringify(work), /private-agent|private-note|private\/file|dependsOn|budget/);
-  const { project, workId, ledger, ...measurement } = entry;
   const original = { schemaVersion: 1, scopeId: batch().scopeId, period: { start, end },
-    records: [{ project, work: ledger, measurement }], inventoryComplete: true };
+    records: [directRecord(entry)], inventoryComplete: true };
   const standard = runObservation(original);
   const projected = runObservation(batch({ ...entry, ledger: work }, entry), ['--from-work']);
   assert.equal(standard.status, 0, standard.stderr);
@@ -216,8 +214,7 @@ test('strict comparison evidence and candidate key survive projection, unavailab
   const data = { ...batch(...jobs), comparison };
   const report = observeWorkRecords(data);
   const original = observeTeam({ schemaVersion: 1, scopeId: data.scopeId, inventoryComplete: true,
-    period: { start, end }, comparison, records: jobs.map(({ project, ledger, workId, ...measurement }) =>
-      ({ project, work: ledger, measurement })) });
+    period: { start, end }, comparison, records: jobs.map(directRecord) });
   assert.equal(report.comparison.matched, 2);
   assert.ok(report.candidate?.key);
   assert.deepEqual(report.candidate, original.candidate);
@@ -267,8 +264,7 @@ test('ambiguous or malformed inputs fail closed, without disclosing the original
 test('documented projection hides malformed ledger contents and feeds normal records to the CLI', t => {
   const doc = readFileSync(new URL('../docs/team-observation.md', import.meta.url), 'utf8');
   const example = doc.match(/@'\r?\n([\s\S]*?)\r?\n'@ \| node --input-type=module - /)[1];
-  const dir = mkdtempSync(join(tmpdir(), 'work-example-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = ledgerDirectory(t, 'work-example-');
   const project = () => spawnSync(process.execPath, ['--input-type=module', '-', dir], {
     cwd: new URL('../', import.meta.url), input: example, encoding: 'utf8',
   });

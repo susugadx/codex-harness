@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { finish, reviewModeOf, sameReviewMode, validId } from './work.mjs';
 import { digest } from './work-trials.mjs';
 import { sha256 } from './target.mjs';
-import { observationWorkKey, usageInput, modelInput, normalizeRecord, validateInventory } from './team-observation.mjs';
-import { projectLedger } from './work-observation.mjs';
+import { incompleteInventory, modelInput, normalizeRecord, observationTrialKey, observationWorkKey,
+  projectLedger, usageInput, validateInventory } from './observation-input.mjs';
 import { reviewObservation } from './review-observation.mjs';
 
 const text = s => typeof s === 'string' && s.trim().length > 0;
@@ -282,7 +282,7 @@ function versionEvidence(versions, metrics, ledger, supplements, external, work,
       if (saved == null) continue;
       const { key, trial, outcomeWithoutWindow } = bindTrial(saved, role, v.targetId, ledger, supplements, external, original);
       bind(saved, trial, saved.responses);
-      const trialKey = sha256(JSON.stringify([work, trial]));
+      const trialKey = observationTrialKey(work, trial);
       const row = { target, role, key, trial: trialKey,
         ...(outcomeWithoutWindow && { outcomeWithoutWindow }),
         counterEnd: saved.tokens ?? null, seconds: null, measured: null };
@@ -470,7 +470,7 @@ function project(job, evidence, withheld) {
     if (entry.role !== 'local-review') continue;
     const { usage, started, ended, state } = entry;
     if (started != null && ended != null && state != null && state !== 'running') continue;
-    const key = sha256(JSON.stringify([work, id]));
+    const key = observationTrialKey(work, id);
     const turn = snapshot.turns.find(t => t.trial === key);
     if (!turn && !evidence.responses?.some(r => r.attemptId === id)) continue;
     // 片側だけでも取得済みの境界と照合する。累積の片端観測も欠けた側を復元しない。
@@ -565,8 +565,7 @@ export function projectWorkBatch(batch, selected) {
   const input = { ...batch, jobs: projected.map(p => p.job) };
   const snapshots = projected.map(p => p.snapshot);
   if (snapshots.some(s => s.issues.includes('external-window-unavailable'))) {
-    input.inventoryComplete = false;
-    if (batch.comparison) input.comparison = { ...batch.comparison, inventoryComplete: false };
+    Object.assign(input, incompleteInventory(batch.comparison));
   }
   return { input, snapshots };
 }

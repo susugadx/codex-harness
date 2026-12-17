@@ -1,33 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
-import { digest, validStart } from './work-trials.mjs';
-import { observationWorkKey, observeTeam, trialKind, validTrialState, validateInventory } from './team-observation.mjs';
+import { reviewModeOf } from './work.mjs';
+import { incompleteInventory, observationWorkKey, projectLedger, validateInventory } from './observation-input.mjs';
+import { observeTeam } from './team-observation.mjs';
+
+export { projectLedger };
 
 const day = 86_400_000;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-// 呼び出し側で readLedger の直後、標準入力に渡す前にも使える。
-// 実行担当名、所有パス、依存関係、自由記述などは観測に渡さない。
-export function projectLedger(work) {
-  if (work === null) return null;
-  const { workId, start, attempts } = work;
-  const reviewMode = reviewModeOf(work);
-  if (!validId(workId) || !validStart(reviewMode, start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
-  const roles = ledgerRoles(reviewMode);
-  const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
-  return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
-    if (!validId(id) || !roles.includes(role) ||
-        (kind != null && trialKind(kind) === null) ||
-        !validTrialState(state) ||
-        !Number.isSafeInteger(started) || (ended != null && !Number.isSafeInteger(ended))) {
-      throw new Error('invalid ledger trial');
-    }
-    // 従来の観測と同じく、未確認の対象値は渡さず照合済みの追補を使う。
-    const trial = { id, role, kind, state, started, ended };
-    if (digest(targetId)) trial.targetId = targetId;
-    return trial;
-  }) };
-}
 
 // 旧版の投影だけでは方式の由来は分からない。親が同時点の元台帳を選び、保存列を再照合する。
 export function reprojectFourSource(saved, original) {
@@ -90,8 +69,7 @@ export function observeWorkRecords(input) {
   if (missing.size) validateInventory(inventoryComplete, comparison);
   const report = observeTeam({
     schemaVersion, scopeId, period: window === undefined ? period : scheduledPeriod(window),
-    records, inventoryComplete: missing.size ? false : inventoryComplete,
-    comparison: missing.size && comparison ? { ...comparison, inventoryComplete: false } : comparison,
+    records, inventoryComplete, comparison, ...(missing.size ? incompleteInventory(comparison) : {}),
   });
   const issues = [...missing].sort().map(work => ({ work, reason: 'ledger-unavailable' }));
   for (const work of report.works) {

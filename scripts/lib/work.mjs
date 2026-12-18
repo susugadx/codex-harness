@@ -1,6 +1,7 @@
 import { closeSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
 import { checks, writers, contributors, contributorsOnly, currentDependencies, digest, latestTrials,
   ledgerRecord, taskKey, validId, validStart } from './work-trials.mjs';
@@ -215,9 +216,13 @@ export function reserve(work, {
 
 export function settle(work, id, state, now = Date.now()) {
   const a = work.attempts.find(a => a.id === id);
+  settleAttempt(a, work.deadline, state, now);
+}
+
+function settleAttempt(a, deadline, state, now) {
   if (!a || a.state !== 'running' || !['completed','failed','stopped'].includes(state) ||
       !Number.isSafeInteger(now) || now < a.started) throw new Error('unknown or settled attempt');
-  a.state = work.deadline !== null && now > work.deadline ? 'stopped' : state;
+  a.state = deadline !== null && now > deadline ? 'stopped' : state;
   a.ended = now;
 }
 
@@ -239,6 +244,39 @@ export function readLedger(directory) {
   return bindMode(work);
 }
 
+// 初回と再開の判断はロック内で行い、違う仕事には変更処理を渡さない。
+export function createLedger(directory, workId, options, now) {
+  return updateLedger(directory, previous => {
+    if (previous) throw new Error('ledger already exists');
+    return newWork(workId, options, now);
+  });
+}
+
+export function resumeLedger(directory, workId, change) {
+  return updateLedger(directory, previous => {
+    if (!previous || !validId(workId) || previous.workId !== workId) throw new Error('expected work not found');
+    return change(previous);
+  });
+}
+
+// 既存の予約は順序も含めて保持する。実行中の回収だけは settle と同じ規則で認める。
+function checkContinuation(original, saved) {
+  const { attempts, ...header } = original;
+  const { attempts: next, ...nextHeader } = saved;
+  if (!isDeepStrictEqual(header, nextHeader) || !Array.isArray(attempts) ||
+      !Array.isArray(next) || next.length < attempts.length) throw new Error('invalid ledger continuation');
+  const ids = new Set();
+  for (const [i, attempt] of next.entries()) {
+    if (!validId(attempt?.id) || ids.has(attempt.id)) throw new Error('attempt already used or invalid');
+    ids.add(attempt.id);
+    if (i >= attempts.length) continue;
+    const before = attempts[i];
+    if (before.state === 'running' && attempt.state !== 'running')
+      settleAttempt(before, original.deadline, attempt.state, attempt.ended);
+    if (!isDeepStrictEqual(before, attempt)) throw new Error('invalid attempt history');
+  }
+}
+
 // 親が管理する専用ディレクトリ。古いロックは先行処理の終了を確認してから手動で回収する。
 export function updateLedger(directory, change) {
   directory = resolveLedgerDirectory(directory, { create: true });
@@ -247,15 +285,15 @@ export function updateLedger(directory, change) {
   const next = file + '.' + randomUUID();
   try {
     const previous = readLedger(directory);
-    // 同じ4経路でも、旧台帳への方式の後付けは再照合結果の形を変えてしまう。
-    const original = previous && storedMode(previous);
     const updated = change(previous);
     const serialized = JSON.stringify(updated, null, 2);
     const saved = JSON.parse(serialized);
     if (!ledgerRecord(updated) || !ledgerRecord(saved)) throw new Error('invalid ledger');
-    if (!reviewModeOf(updated) || (previous && original !== storedMode(updated)) ||
-        storedMode(updated) !== storedMode(saved))
+    if (!reviewModeOf(updated) || storedMode(updated) !== storedMode(saved))
       throw new Error('invalid change of review mode');
+    if (!validId(saved.workId) || updated.workId !== saved.workId) throw new Error('invalid work ID');
+    // change は previous 自体も変更できる。ロック中の原本と実際に保存する JSON を照合する。
+    if (previous) checkContinuation(readLedger(directory), saved);
     bindMode(updated);
     writeFileSync(next, serialized,{flag:'wx',flush:true,mode:0o600});
     renameSync(next,file);

@@ -3,30 +3,37 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
-import { checks, writers, contributors, contributorsOnly, currentDependencies, digest, latestTrials,
+import { checks, writers, involved, contributors, contributorsOnly, currentDependencies, digest, latestTrials,
   ledgerRecord, taskKey, validId, validStart } from './work-trials.mjs';
+import { activeEdit, bindEdit, editHistory, collectChanges, verifyEditTarget } from './edit-evidence.mjs';
 import { assessEvidence } from './review-checks.mjs';
 
 export { validId };
-const collides = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+// 所有権は Git の綴りに限定し、並行時の衝突は従来どおり大小を問わず止める。
+function collides(left, right) {
+  const a = left.toLowerCase(), b = right.toLowerCase();
+  return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+}
 
 // 旧台帳の保存形式や試行の追記を変えず、保存を介さない利用でも同じ仕事の方式を照合する。
 const initialModes = new WeakMap();
 const unmarked = Symbol('unmarked');
 const storedMode = work => Object.hasOwn(work, 'reviewMode') ? work.reviewMode : unmarked;
 function bindMode(work) {
-  initialModes.set(work, storedMode(work));
+  initialModes.set(work, { mode: storedMode(work), editBase: work.editBase, editRef: work.editRef });
   return work;
 }
 
 // 元の方式で原文を解釈し、現在の値との一致は予約・完了の条件として別に判定する。
 function reviewContext(work) {
   const current = storedMode(work);
-  const original = initialModes.has(work) ? initialModes.get(work) : current;
+  const initial = initialModes.get(work);
+  const original = initial ? initial.mode : current;
   const recorded = original !== unmarked;
   const mode = recorded ? original : 'four-source';
   const known = mode === 'two-source' || mode === 'four-source';
-  return { mode: known ? mode : null, recorded, valid: known && current === original };
+  const sameBase = !initial || (initial.editBase === work.editBase && initial.editRef === work.editRef);
+  return { mode: known ? mode : null, recorded, valid: known && current === original && sameBase };
 }
 
 export function reviewModeOf(work) {
@@ -53,6 +60,19 @@ export function newWork(workId, options = {}, now = Date.now()) {
   if (!reviewMode) throw new Error('invalid review mode');
   const budget = { parallel: 2, ...options };
   delete budget.reviewMode;
+  const edit = {};
+  if (Object.hasOwn(budget, 'editBase')) {
+    if (typeof budget.editBase !== 'string' || !/^[a-f0-9]{40}$/.test(budget.editBase))
+      throw new Error('invalid edit base');
+    edit.editBase = budget.editBase;
+    delete budget.editBase;
+    if (Object.hasOwn(budget, 'editRef')) {
+      if (typeof budget.editRef !== 'string' || !budget.editRef.startsWith('refs/remotes/'))
+        throw new Error('invalid upstream ref');
+      edit.editRef = budget.editRef;
+      delete budget.editRef;
+    }
+  }
   for (const [k,v] of Object.entries(budget))
     if (!['parallel','fixes','reviews','infraRetries','minutes'].includes(k) ||
         !Number.isSafeInteger(v) || v < (['parallel','reviews','minutes'].includes(k) ? 1 : 0))
@@ -60,7 +80,7 @@ export function newWork(workId, options = {}, now = Date.now()) {
   if (!validStart(reviewMode, now)) throw new Error('invalid deadline');
   const deadline = budget.minutes === undefined ? null : now + budget.minutes * 60000;
   if (deadline !== null && !Number.isSafeInteger(deadline)) throw new Error('invalid deadline');
-  return bindMode({ workId, reviewMode, budget, start: now, deadline, attempts: [] });
+  return bindMode({ workId, reviewMode, ...edit, budget, start: now, deadline, attempts: [] });
 }
 
 // 実装や調査の入力となった検査を、失効した過去の試行も含めて辿る。
@@ -136,10 +156,11 @@ function reservationEntries(values, normalize) {
 
 // agent は親が実際の担当に割り当てる一貫した識別子。OS の隔離や本人性の証明は行わない。
 export function reserve(work, {
-  id, role, agent, task = role, kind = 'initial', writes = [], checkout = 'shared', dependsOn = [], progress, targetId,
-  artifactWorktree
+  id, role, agent, task = role, kind = 'initial', writes = [], checkout, dependsOn = [], progress, targetId,
+  artifactWorktree, editRoot, takeover, design
 }, now = Date.now()) {
   const { attempts, budget, deadline } = work;
+  if (checkout === undefined && !(work.editBase && writes?.length)) checkout = 'shared';
   const mode = reviewModeOf(work);
   const validRole = mode && ledgerRoles(mode).includes(role);
   if (!mode || (mode === 'two-source' && (!validRole || !contributorsOnly(attempts))))
@@ -153,6 +174,14 @@ export function reserve(work, {
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && !digest(targetId)) throw new Error('review target required');
   const latest = latestTrials(attempts);
+  const prior = latest.get(taskKey('worker', task));
+  if (takeover !== undefined) {
+    if (!work.editBase || role !== 'parent' || kind !== 'fix' || !prior || takeover !== prior.id ||
+        !['failed','stopped'].includes(prior.state) || !prior.writes.length ||
+        prior.checkout !== checkout.toLowerCase() || !writes.length)
+      throw new Error('invalid takeover');
+    latest.delete(taskKey('worker', task));
+  }
   latest.delete(taskKey(role, task));
   const target = checks.includes(role) ? targetId : undefined;
   const ready = currentDependencies(attempts, latest, target);
@@ -163,7 +192,7 @@ export function reserve(work, {
   });
   const inherited = target ?? inputTarget(attempts, dependencies);
   if (inherited === null) throw new Error('dependency target mismatch');
-  const owners = reservationEntries(writes, p => relativeName(p).toLowerCase());
+  const owners = reservationEntries(writes, work.editBase ? relativeName : p => relativeName(p).toLowerCase());
   const active = attempts.filter(a => a.state === 'running');
   if (active.length >= budget.parallel) throw new Error('parallel limit reached');
   if (active.some(a => a.writes.some(w => owners.some(o => collides(w,o))))) throw new Error('overlapping ownership');
@@ -175,9 +204,10 @@ export function reserve(work, {
   if (sameTask.some(a => a.state === 'running')) throw new Error('task already running');
   if (kind === 'initial' && sameTask.length) throw new Error('initial attempt already used');
   const limitReached = (key, match) => budget[key] !== undefined && attempts.filter(match).length >= budget[key];
-  if (checks.includes(role) || writers.includes(role)) {
+  if (design !== undefined && (role !== 'explorer' || design !== true)) throw new Error('invalid design role');
+  if (checks.includes(role) || writers.includes(role) || design) {
     const otherCheck = [...latest.values()].some(a => checks.includes(a.role) && a.agent === agent);
-    if (otherCheck || (checks.includes(role) && attempts.some(a => writers.includes(a.role) && a.agent === agent)))
+    if (otherCheck || (checks.includes(role) && attempts.some(a => involved(a) && a.agent === agent)))
       throw new Error('independent check required');
   }
   if (role === 'harness-reviewer' && kind !== 'infra-retry' &&
@@ -197,6 +227,12 @@ export function reserve(work, {
     throw new Error('new progress evidence required');
   const attempt = { id, role, agent, task, kind, writes: owners, checkout: checkout.toLowerCase(),
     dependsOn: dependencies, started: now, state: 'running', progress, targetId };
+  if (design) attempt.design = true;
+  if (takeover !== undefined) attempt.takeover = takeover;
+  if (work.editBase) {
+    if (owners.length) bindEdit(work, attempt, editRoot);
+    editHistory([...attempts, attempt]);
+  }
   // 既存の不足を理由に無関係な予約を止めない。入力の交代による依存失効も含める。
   if ((budget.reviews !== undefined || budget.fixes !== undefined) &&
       (checks.includes(role) || sameTask.at(-1)?.state === 'completed' ||
@@ -214,8 +250,53 @@ export function reserve(work, {
   attempts.push(attempt);
 }
 
+// 編集開始・再開時は保存済みの予約を参照する。記録の写しを受け取らない。
+export function checkEdit(directory, request) {
+  const work = readLedger(directory);
+  const attempt = activeEdit(work, request, Date.now());
+  return { workId: work.workId, start: work.start, attempt };
+}
+
+// 編集の追加・回収はロック内で実物を照合する。外で作った試行を後から保存させない。
+function editLedger(directory, workId, change) {
+  return writeLedger(directory, work => {
+    if (!work?.editBase || work.workId !== workId) throw new Error('expected edit ledger');
+    change(work);
+    return work;
+  }, true);
+}
+
+export function reserveEdit(directory, workId, request) {
+  return editLedger(directory, workId, work => {
+    reserve(work, request);
+    if (!work.attempts.at(-1).editTree) throw new Error('expected writer');
+  });
+}
+
+export function settleEdit(directory, ticket, root, state, recheck) {
+  return editLedger(directory, ticket.workId, work => {
+    const a = work.attempts.find(row => row.id === ticket.attempt.id);
+    if (!a?.editTree || ticket.start !== work.start || !isDeepStrictEqual(ticket.attempt, a))
+      throw new Error('expected edit reservation');
+    const changes = collectChanges(work, a, root);
+    settleAttempt(a, work.deadline, state, Date.now());
+    if (recheck !== undefined && a.state === 'completed') {
+      if (!digest(recheck)) throw new Error('invalid recheck evidence');
+      changes.recheck = recheck;
+    }
+    a.changes = changes;
+  });
+}
+
+export function checkEditTarget(directory, workId, root, scope, base) {
+  const work = readLedger(directory);
+  if (!work || work.workId !== workId) throw new Error('expected work not found');
+  return verifyEditTarget(work, root, scope, base);
+}
+
 export function settle(work, id, state, now = Date.now()) {
   const a = work.attempts.find(a => a.id === id);
+  if (a?.editTree) throw new Error('use settleEdit');
   settleAttempt(a, work.deadline, state, now);
 }
 
@@ -260,7 +341,7 @@ export function resumeLedger(directory, workId, change) {
 }
 
 // 既存の予約は順序も含めて保持する。実行中の回収だけは settle と同じ規則で認める。
-function checkContinuation(original, saved) {
+function checkContinuation(original, saved, editing) {
   const { attempts, ...header } = original;
   const { attempts: next, ...nextHeader } = saved;
   if (!isDeepStrictEqual(header, nextHeader) || !Array.isArray(attempts) ||
@@ -269,16 +350,31 @@ function checkContinuation(original, saved) {
   for (const [i, attempt] of next.entries()) {
     if (!validId(attempt?.id) || ids.has(attempt.id)) throw new Error('attempt already used or invalid');
     ids.add(attempt.id);
-    if (i >= attempts.length) continue;
+    if (i >= attempts.length) {
+      if (original.editBase && (attempt.writes.length || Object.hasOwn(attempt, 'editTree') ||
+          Object.hasOwn(attempt, 'startsClean') || Object.hasOwn(attempt, 'changes') || Object.hasOwn(attempt, 'takeover')) &&
+          (!editing || !attempt.editTree || attempt.state !== 'running'))
+        throw new Error('save edit before collection');
+      continue;
+    }
     const before = attempts[i];
-    if (before.state === 'running' && attempt.state !== 'running')
+    if (before.state === 'running' && attempt.state !== 'running') {
       settleAttempt(before, original.deadline, attempt.state, attempt.ended);
+      if (before.editTree) {
+        if (!editing) throw new Error('use settleEdit');
+        before.changes = attempt.changes;
+      }
+    }
     if (!isDeepStrictEqual(before, attempt)) throw new Error('invalid attempt history');
   }
 }
 
 // 親が管理する専用ディレクトリ。古いロックは先行処理の終了を確認してから手動で回収する。
 export function updateLedger(directory, change) {
+  return writeLedger(directory, change, false);
+}
+
+function writeLedger(directory, change, editing) {
   directory = resolveLedgerDirectory(directory, { create: true });
   const lock = path.join(directory,'parent.lock'), file = path.join(directory,'work.json');
   const fd = openSync(lock,'wx');
@@ -293,7 +389,8 @@ export function updateLedger(directory, change) {
       throw new Error('invalid change of review mode');
     if (!validId(saved.workId) || updated.workId !== saved.workId) throw new Error('invalid work ID');
     // change は previous 自体も変更できる。ロック中の原本と実際に保存する JSON を照合する。
-    if (previous) checkContinuation(readLedger(directory), saved);
+    if (previous) checkContinuation(readLedger(directory), saved, editing);
+    else if (saved.editBase && saved.attempts.length) throw new Error('create edit ledger before reservation');
     bindMode(updated);
     writeFileSync(next, serialized,{flag:'wx',flush:true,mode:0o600});
     renameSync(next,file);

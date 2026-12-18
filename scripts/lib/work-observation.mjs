@@ -15,6 +15,9 @@ export function reprojectFourSource(saved, original) {
       !Object.hasOwn(original, 'reviewMode')) throw new Error('missing original four-source ledger');
   const projection = projectLedger(original);
   const { reviewMode, ...previous } = projection;
+  // 当時の保存列だけで照合し、編集予約の有無は同時点の原本から投影し直す。
+  if (previous.editTracking === 'legacy-reserved' && !Object.hasOwn(saved, 'editTracking'))
+    delete previous.editTracking;
   // JSON 保存時に省略される未指定の試行列を許し、旧版が出力しない列は受け取らない。
   if (!isDeepStrictEqual(projectLedger(saved), previous) ||
       !isDeepStrictEqual(JSON.parse(JSON.stringify(saved)), JSON.parse(JSON.stringify(previous)))) {
@@ -35,7 +38,7 @@ function scheduledPeriod({ kind, endDate, ...other }) {
 }
 
 const supplementary = new Set([
-  'category', 'difficulty', 'inventoryComplete', 'acceptedAt', 'acceptedTarget', 'outcome',
+  'category', 'difficulty', 'editCoverage', 'inventoryComplete', 'acceptedAt', 'acceptedTarget', 'outcome',
   'outcomeHistory', 'attempts', 'external', 'interventions', 'transcriptions', 'quality',
   'arm', 'match', 'isolated',
 ]);

@@ -13,10 +13,20 @@ export const validStart = (mode, start) => Number.isSafeInteger(start) &&
 
 export const taskKey = (role, task) => role + '/' + task;
 
+export const involved = a => writers.includes(a.role) || a.design === true;
+
 // 予約順の最後を採る。失敗・実行中でも以前の成功に戻さない。
 export function latestTrials(attempts) {
   const latest = new Map();
-  for (const a of attempts) latest.set(taskKey(a.role, a.task), a);
+  for (const a of attempts) {
+    if (a.role === 'parent' && a.takeover && a.editTree && a.kind === 'fix') {
+      const key = taskKey('worker', a.task);
+      const prior = latest.get(key);
+      if (prior?.id === a.takeover && prior.editTree === a.editTree &&
+          ['failed', 'stopped'].includes(prior.state)) latest.delete(key);
+    }
+    latest.set(taskKey(a.role, a.task), a);
+  }
   return latest;
 }
 

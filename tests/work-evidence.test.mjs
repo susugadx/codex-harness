@@ -31,6 +31,19 @@ const evidence = () => ({
   quality: { workId, targetId, requiredChecks: 'passed', followupMs: 100, regressions: 1, reopened: 0 },
 });
 
+test('投影した編集の予約欠測は、仕事が開始した期間から網羅を保留する', () => {
+  const original = { ...job, inventoryComplete: true, editCoverage: 'missing' };
+  const { input, snapshots } = projectWorkBatch({ schemaVersion: 1, scopeId: sha256('scope'), inventoryComplete: true },
+    [{ job: original, checked: { ...evidence(), project, workId, verified: true } }]);
+  const during = observeWorkRecords({ ...input, period: { start: 0, end: 100 } });
+  assert.equal(during.usage.total, null);
+  assert.equal(during.works[0].acceptedLifetimeUsage.total, null);
+  const before = observeWorkRecords({ ...input, period: { start: 0, end: 1 } });
+  assert.equal(before.usage.total.total, 0);
+  assert.equal(input.jobs[0].inventoryComplete, false);
+  assert.ok(snapshots[0].issues.includes('edit-reservation-unavailable'));
+});
+
 test('confirmed turn records feed the actual CLI once, without raw identifiers or answers', () => {
   const selected = projectWork(evidence(), { ...job, inventoryComplete: true });
   assert.doesNotMatch(JSON.stringify(selected), /private-|response_id|thread_id|turn_id/);

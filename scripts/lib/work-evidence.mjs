@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { finish, reviewModeOf, sameReviewMode, validId } from './work.mjs';
 import { digest } from './work-trials.mjs';
 import { sha256 } from './target.mjs';
-import { incompleteInventory, modelInput, normalizeRecord, observationTrialKey, observationWorkKey,
+import { incompleteInventory, missingEdits, modelInput, normalizeRecord, observationTrialKey, observationWorkKey,
   projectLedger, usageInput, validateInventory } from './observation-input.mjs';
 import { reviewObservation } from './review-observation.mjs';
 
@@ -427,6 +427,10 @@ function project(job, evidence, withheld) {
   const versions = bindTurns(evidence.versions ?? [], evidence.turnUsage);
   const { bind, applyEvidence, settingsFor } = turnBindings();
   const issues = new Set();
+  if (missingEdits(ledger, result)) {
+    result.inventoryComplete = false;
+    issues.add('edit-reservation-unavailable');
+  }
   const snapshot = versionEvidence(versions, evidence.metrics, bound, supplements, external, work, bind, original, issues);
   if (!snapshot.formalVersions) issues.add('formal-targets-unavailable');
   if (versions.some(v => Object.keys(roles).some(k => v[k]?.incomplete === true || v[k]?.readOk === false || v[k]?.complete === false)))
@@ -564,6 +568,7 @@ export function projectWorkBatch(batch, selected) {
   if (withheld.size) for (const entry of projected) holdCopies(entry, withheld);
   const input = { ...batch, jobs: projected.map(p => p.job) };
   const snapshots = projected.map(p => p.snapshot);
+  // 編集予約の欠測は仕事に残し、期間が確定する observeTeam で集計範囲に照合する。
   if (snapshots.some(s => s.issues.includes('external-window-unavailable'))) {
     Object.assign(input, incompleteInventory(batch.comparison));
   }

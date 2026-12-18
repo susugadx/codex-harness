@@ -1,4 +1,5 @@
-import { checks, writers, contributorsOnly, currentDependencies, digest, latestTrials, validId } from './work-trials.mjs';
+import { matchesEdits } from './edit-evidence.mjs';
+import { checks, involved, contributorsOnly, currentDependencies, digest, latestTrials, validId } from './work-trials.mjs';
 import { hasText, reviewInventory, validRoleFinding } from './review-sources.mjs';
 import { checkDispositions } from './review-decisions.mjs';
 
@@ -40,7 +41,7 @@ function reviewTrials(work, targetId, problems) {
     if (!validId(a.id) || !validId(a.agent) || ids.has(a.id)) problems.push(invalidTrial);
     ids.add(a.id);
     if (a.state === 'running') problems.push(running);
-    if (writers.includes(a.role)) used.add(a.agent);
+    if (involved(a)) used.add(a.agent);
   }
   const latest = latestTrials(work.attempts);
   const ready = currentDependencies(work.attempts, latest, targetId);
@@ -165,6 +166,8 @@ function collectReviews(input, context, problems) {
 export function assessEvidence(input, context) {
   const { work, targetId, outstanding = [], findingDispositions } = input;
   const problems = [...outstanding];
+  if ((Object.hasOwn(work, 'editBase') || Object.hasOwn(input, 'edits')) && !matchesEdits(input))
+    problems.push('編集予約と固定対象の照合不足');
   if (!context.valid) problems.push('仕事のレビュー方式が不正');
   if (!digest(targetId)) problems.push('対象未特定');
   if (!requiredTestsPassed(input)) problems.push('最新対象の必須テスト不足');

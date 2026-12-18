@@ -54,6 +54,22 @@ const nonAiCi = trial => trial.role === 'ci' && trial.ended !== null &&
   measureUsage([trial], null)[0].total?.total === 0;
 export const outcomes = Object.freeze(['accepted', 'acceptance-unconfirmed', 'failed', 'stopped', 'unaccepted', 'unknown']);
 
+// 旧記録も予約の欠測が判明したら未確認。作業がなかったとの確認は別に受け取る。
+function hasReservation(work) {
+  const projected = ['reserved', 'legacy-reserved'].includes(work.editTracking);
+  return work.attempts.some(a => (a.role === 'parent' || a.role === 'worker') &&
+    (Array.isArray(a.writes) ? a.writes.length > 0 : projected));
+}
+
+export function missingEdits(work, { editCoverage }) {
+  if (editCoverage === undefined) return Object.hasOwn(work, 'editBase') ||
+    (Object.hasOwn(work, 'editTracking') && work.editTracking !== 'legacy-reserved');
+  if (editCoverage === 'unchanged') return false;
+  if (editCoverage === 'missing') return true;
+  if (editCoverage !== 'complete') throw new Error('invalid edit coverage');
+  return !hasReservation(work);
+}
+
 // 呼び出し側で readLedger の直後、標準入力に渡す前にも使える。
 // 実行担当名、所有パス、依存関係、自由記述などは観測に渡さない。
 export function projectLedger(work) {
@@ -63,6 +79,9 @@ export function projectLedger(work) {
   if (!validId(workId) || !validStart(reviewMode, start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
   const roles = ledgerRoles(reviewMode);
   const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
+  if (Object.hasOwn(work, 'editBase') || ['reserved', 'none'].includes(work.editTracking))
+    marker.editTracking = hasReservation(work) ? 'reserved' : 'none';
+  else if (hasReservation(work)) marker.editTracking = 'legacy-reserved';
   return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
     if (!validId(id) || !roles.includes(role) ||
         (kind != null && trialKind(kind) === null) ||
@@ -221,13 +240,15 @@ export function normalizeRecord(record) {
       runs.some(trial => trial.started < work.start)) {
     throw new Error('invalid work timing or acceptance');
   }
+  const editGap = missingEdits(work, measurement);
   return {
+    ...(editGap && { editGap }),
     key, start: work.start, reviewMode, modeRecorded: Object.hasOwn(work, 'reviewMode'),
     category: classification(measurement.category, ['product', 'harness']),
     difficulty: classification(measurement.difficulty, classes),
     acceptedAt, acceptedTarget: acceptedAt === null ? null : measurement.acceptedTarget,
     // 旧 records は網羅欄が不明でも実測を残す。新しく投影する申告は入口で検査する。
-    complete: measurement.inventoryComplete === true,
+    complete: !editGap && measurement.inventoryComplete === true,
     outcome: classification(measurement.outcome, outcomes.slice(2)) ?? 'unknown',
     outcomeHistory: outcomeHistory(measurement.outcomeHistory, work.start),
     arm: classification(measurement.arm, arms),

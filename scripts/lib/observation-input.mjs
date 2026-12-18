@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import { ledgerRoles, reviewModeOf, validId } from './work.mjs';
-import { digest, validStart } from './work-trials.mjs';
+import { reviewModeOf } from './work.mjs';
+import { digest, validId, validStart, validTrialKind, validTrialRole, validTrialState } from './work-trials.mjs';
+
+export { validTrialState } from './work-trials.mjs';
 import { measureUsage } from './usage-measurement.mjs';
 
 export const timestamp = value => Number.isSafeInteger(value) && value >= 0;
@@ -32,8 +34,7 @@ export function incompleteInventory(comparison) {
     { inventoryComplete: false, comparison: { ...comparison, inventoryComplete: false } };
 }
 
-export const trialKind = value => allowed(value, ['initial', 'fix', 'infra-retry']);
-export const validTrialState = value => ['running', 'completed', 'failed', 'stopped'].includes(value);
+export const trialKind = value => validTrialKind(value) ? value : null;
 export const hash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export function observationWorkKey(project, workId) {
   if (!digest(project) || !validId(workId)) throw new Error('invalid work identity');
@@ -76,14 +77,13 @@ export function projectLedger(work) {
   if (work === null) return null;
   const { workId, start, attempts } = work;
   const reviewMode = reviewModeOf(work);
-  if (!validId(workId) || !validStart(reviewMode, start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
-  const roles = ledgerRoles(reviewMode);
+  if (!reviewMode || !validId(workId) || !validStart(reviewMode, start) || !Array.isArray(attempts)) throw new Error('invalid ledger');
   const marker = Object.hasOwn(work, 'reviewMode') ? { reviewMode } : {};
   if (Object.hasOwn(work, 'editBase') || ['reserved', 'none'].includes(work.editTracking))
     marker.editTracking = hasReservation(work) ? 'reserved' : 'none';
   else if (hasReservation(work)) marker.editTracking = 'legacy-reserved';
   return { workId, start, ...marker, attempts: attempts.map(({ id, role, kind, state, started, ended, targetId }) => {
-    if (!validId(id) || !roles.includes(role) ||
+    if (!validId(id) || !validTrialRole(reviewMode, role) ||
         (kind != null && trialKind(kind) === null) ||
         !validTrialState(state) ||
         !Number.isSafeInteger(started) || (ended != null && !Number.isSafeInteger(ended))) {
@@ -213,9 +213,9 @@ export function normalizeRecord(record) {
     throw new Error('unmatched measurement trial');
   }
   const reviewMode = reviewModeOf(work);
-  const roles = ledgerRoles(reviewMode);
+  if (!reviewMode) throw new Error('invalid review mode');
   const runs = work.attempts.map(attempt => {
-    if (!roles.includes(attempt?.role)) throw new Error('invalid ledger role');
+    if (!validTrialRole(reviewMode, attempt?.role)) throw new Error('invalid ledger role');
     return run(attempt, metaById.get(attempt.id));
   });
   for (const attempt of external) {

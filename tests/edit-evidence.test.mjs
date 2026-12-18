@@ -13,7 +13,7 @@ const workId = 'sample';
 const parent = { id: 'first', role: 'parent', agent: 'lead', task: 'code', checkout: 'one', writes: ['a', 'src'] };
 const fix = { ...parent, kind: 'fix', progress: sha256('issue'), id: 'fix', writes: ['src'] };
 
-function fixture(t, options = {}) {
+function fixture(t, options = {}, startTime) {
   const root = ledgerDirectory(t, 'edit-tree-');
   const dir = ledgerDirectory(t, 'edit-ledger-');
   const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Test',
@@ -26,7 +26,7 @@ function fixture(t, options = {}) {
   git('add', 'a', 'src');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
-  createLedger(dir, workId, { reviewMode: 'two-source', editBase: base, ...options });
+  createLedger(dir, workId, { reviewMode: 'two-source', editBase: base, ...options }, startTime);
   const start = request => reserveEdit(dir, workId, { ...request, editRoot: root });
   const check = (request, paths = request.writes) => checkEdit(dir, { workId, root, ...request, paths });
   const collect = (ticket, state = 'completed', recheck) => settleEdit(dir, ticket, root, state, recheck);
@@ -46,6 +46,38 @@ function evidence(work, edits) {
     reviews: externalReviews({ workId, targetId, head: 'a'.repeat(40), localRef: 'local', cloudRef: 'cloud',
       mappingEvidence: 'matched', ciEvidence: 'passed' }), findingDispositions: [] };
 }
+
+test('正式な新規 GitHub 案件は両方式で最新 HEAD のレビュー証拠が必要', t => {
+  for (const reviewMode of ['two-source', 'four-source']) {
+    const { dir, target } = fixture(t, { reviewMode }, 0);
+    const input = evidence(readLedger(dir), target());
+    if (reviewMode === 'four-source') {
+      resumeLedger(dir, workId, work => {
+        input.roles = [
+          completedRole({ ...input, work }, 'harness-qa', 'qa', 'qa-report'),
+          completedRole({ ...input, work }, 'harness-reviewer', 'reviewer', 'reviewer-report')
+        ];
+        return work;
+      });
+      input.work = readLedger(dir);
+      input.edits = target();
+    }
+    const { reviews, ...omitted } = input;
+    assert.deepEqual(finish(input).problems, []);
+    for (const incomplete of [omitted, { ...omitted, reviews: undefined }, { ...omitted, reviews: null },
+      { ...input, reviews: { ...reviews, head: 'b'.repeat(40) } }]) {
+      const { problems, findingSummary } = finish(incomplete);
+      assert.ok(problems.includes('最新 HEAD の必須 CI 未確認'));
+      assert.equal(findingSummary.outcome, 'blocked');
+    }
+    if (reviewMode === 'four-source') {
+      const legacy = { ...input.work };
+      delete legacy.editBase;
+      const { edits, ...legacyInput } = omitted;
+      assert.deepEqual(finish({ ...legacyInput, work: legacy }).problems, []);
+    }
+  }
+});
 
 test('無変更は通し、未予約の変更と編集後に保存する写しを拒否', t => {
   const { root, dir, git, put, start, check, target } = fixture(t);

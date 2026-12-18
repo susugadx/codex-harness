@@ -1,5 +1,6 @@
 import { matchesEdits } from './edit-evidence.mjs';
-import { checks, involved, contributorsOnly, currentDependencies, digest, latestTrials, validId } from './work-trials.mjs';
+import { checks, involved, currentDependencies, digest, latestTrials, ledgerRecord, validId,
+  validTrialRole, validTrialState } from './work-trials.mjs';
 import { hasText, reviewInventory, validRoleFinding } from './review-sources.mjs';
 import { checkDispositions } from './review-decisions.mjs';
 
@@ -34,11 +35,15 @@ function requiredTestsPassed({ targetId, tests, requiredTests }) {
 }
 
 // 元台帳に残る依存は部分取得でも同じ順序・完了条件で確かめる。
-function reviewTrials(work, targetId, problems) {
+function reviewTrials(work, mode, targetId, problems) {
   const used = new Set();
   const ids = new Set();
   for (const a of work.attempts) {
-    if (!validId(a.id) || !validId(a.agent) || ids.has(a.id)) problems.push(invalidTrial);
+    const knownRole = validTrialRole(mode, a.role);
+    if (!knownRole && mode === 'two-source') problems.push('2経路の仕事に対象外の検査担当あり');
+    else if (!knownRole) problems.push(invalidTrial);
+    if (!validId(a.id) || !validId(a.agent) || ids.has(a.id) || !validTrialState(a.state))
+      problems.push(invalidTrial);
     ids.add(a.id);
     if (a.state === 'running') problems.push(running);
     if (involved(a)) used.add(a.agent);
@@ -141,22 +146,25 @@ function checkRoleEvidence({ work, targetId, roles, findingDispositions },
 
 // 原文の受領と帰属を調べる。採否は親の記録に従い、終了の判断は finish だけが行う。
 function collectReviews(input, context, problems) {
-  const { work, targetId, roles } = input;
-  const { latest, ready, used } = reviewTrials(work, targetId, problems);
+  const { targetId, roles } = input;
+  const saved = input.work.attempts;
+  const attempts = Array.isArray(saved) ? saved.filter(ledgerRecord) : [];
+  if (!Array.isArray(saved) || attempts.length !== saved.length) problems.push(invalidTrial);
+  const work = { ...input.work, attempts };
+  const { latest, ready, used } = reviewTrials(work, context.mode, targetId, problems);
   const findings = new Map();
-  const inventory = context.mode !== 'four-source' || Object.hasOwn(input, 'reviews')
+  const inventory = context.mode !== 'four-source' || Object.hasOwn(work, 'editBase') || Object.hasOwn(input, 'reviews')
     ? reviewInventory(work, context, targetId, input.reviews, findings, problems) : null;
   const independentAgents = new Map();
   if (context.mode === 'two-source') {
-    if (!contributorsOnly(work.attempts) ||
-        (roles !== undefined && (!Array.isArray(roles) || roles.length))) {
+    if (roles !== undefined && (!Array.isArray(roles) || roles.length)) {
       problems.push('2経路の仕事に対象外の検査担当あり');
       for (const { reply, matches } of roleReports(work, roles)) {
         if (matches.length) inventory.collect(reply.role, reply);
       }
     }
   } else {
-    checkRoleEvidence(input, { latest, ready, used, inventory, independentAgents, findings, problems,
+    checkRoleEvidence({ ...input, work }, { latest, ready, used, inventory, independentAgents, findings, problems,
       recorded: context.recorded });
   }
   inventory?.carryForward();

@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { ledgerDirectory } from './helpers/ledger-directory.mjs';
 import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { reviewObservation } from '../scripts/lib/review-observation.mjs';
-import { projectLedger } from '../scripts/lib/work-observation.mjs';
+import { observeWorkRecords, projectLedger } from '../scripts/lib/work-observation.mjs';
+import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { completedRole, externalReviews } from './helpers/review-input.mjs';
 
 const targetId = '1'.repeat(64);
@@ -60,6 +61,65 @@ test('明示した2経路は実施した検査だけを数え、台帳の再読�
   const original = readFileSync(join(dir, 'work.json'));
   assert.throws(() => updateLedger(dir, w => { delete w.reviewMode; return w; }), /review mode/);
   assert.deepEqual(readFileSync(join(dir, 'work.json')), original);
+});
+
+test('新規予約・保存後の終了と観測で4経路の実装担当を同じ役名で照合する', t => {
+  const dir = ledgerDirectory(t, 'four-trials-');
+  const input = evidence(newWork('release', { reviewMode: 'four-source' }, 0));
+  reserve(input.work, { id: 'dev', role: 'worker', agent: 'builder' }, 1);
+  settle(input.work, 'dev', 'completed', 2);
+  input.roles = [
+    completedRole(input, 'harness-qa', 'qa', 'qa-report'),
+    completedRole(input, 'harness-reviewer', 'reviewer', 'reviewer-report')
+  ];
+  assert.throws(() => reserve(input.work, { id: 'typo', role: 'wroker', agent: 'someone' }, 3),
+    /unknown role/);
+  updateLedger(dir, () => input.work);
+  const next = { id: 'next', role: 'explorer', agent: 'researcher', dependsOn: ['dev'] };
+  const project = '5'.repeat(64);
+  const window = { schemaVersion: 1, scopeId: project, period: { start: 0, end: 5 } };
+  for (const marked of [true, false]) {
+    for (const field of [{}, { role: 'wroker' }, { agent: 'qa' }, { agent: 'qa', role: 'wroker' }]) {
+      const archived = structuredClone(input.work);
+      if (!marked) delete archived.reviewMode;
+      Object.assign(archived.attempts[0], field);
+      writeFileSync(join(dir, 'work.json'), JSON.stringify(archived));
+      const work = readLedger(dir);
+      const result = finish({ ...input, work });
+      const observeSaved = () => observeWorkRecords({ ...window, jobs: [{ project, workId: work.workId, ledger: work }] });
+      const observeDirect = () => observeTeam({ ...window, records: [{ project, work }] });
+      if (field.role) {
+        assert.throws(() => reserve(work, next, 3), /invalid role/);
+        assert.throws(observeSaved, /invalid ledger trial/);
+        assert.throws(observeDirect, /invalid ledger role/);
+        assert.ok(result.problems.includes('担当記録が不正'));
+      } else {
+        assert.equal(projectLedger(work).attempts[0].role, 'worker');
+        assert.equal(observeSaved().works.length, 1);
+        assert.equal(observeDirect().works.length, 1);
+        if (field.agent) assert.match(result.problems.join(' '), /harness-qa の有効な独立証拠なし/);
+        else {
+          assert.equal(result.status, ready);
+          reserve(work, next, 3);
+        }
+      }
+    }
+  }
+});
+
+test('保存後に依存が欠けた最新試行は完了に数えない', () => {
+  const input = evidence();
+  reserve(input.work, { id: 'dev', role: 'worker', agent: 'dev' }, 1);
+  settle(input.work, 'dev', 'completed', 2);
+  const trial = input.work.attempts[0];
+  assert.equal(finish(input).status, ready);
+  for (const dependsOn of [undefined, null, 'old', Array(1), ['missing']]) {
+    trial.dependsOn = dependsOn;
+    assert.ok(finish(input).problems.includes('未完了の担当または古い依存あり'));
+    assert.throws(() => reserve(input.work,
+      { id: 'follow', role: 'explorer', agent: 'reader', dependsOn: ['dev'] }, 3), /dependency not completed/);
+    assert.ok(!Object.hasOwn(projectLedger(input.work).attempts[0], 'dependsOn'));
+  }
 });
 
 test('新規の方式を省略した場合は担当の両方が揃って初めて4経路で完了する', () => {

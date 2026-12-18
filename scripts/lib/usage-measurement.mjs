@@ -334,15 +334,15 @@ function compareExclusiveOverlaps(groups, reportWindows) {
   }
 }
 
-function reportWindow(owner, r, period, cutoffs, index) {
+function reportWindow(owner, r, period, cutoff) {
   if (!owner) {
     r.observed = null;
     reason(r, 'invalid_run');
     return null;
   }
   const { run } = owner;
+  cutoff ??= Infinity;
   const start = period === null ? run.started : Math.max(run.started, period.start);
-  const cutoff = cutoffs === undefined || cutoffs[index] === null ? Infinity : cutoffs[index];
   const end = Math.min(run.ended === null ? Infinity : run.ended, period === null ? Infinity : period.end, cutoff);
   const instant = run.ended === run.started;
   const active = instant ? (period === null || (period.start <= run.started && run.started < period.end)) && run.started < cutoff : start < end;
@@ -383,6 +383,14 @@ function observationOwner(run) {
     (time(usage.completeThrough) && usage.completeThrough >= run.started));
   return { run: { started: run.started, ended: run.ended }, usage, validMetadata, valid, hasRows,
     copies: [], canonical: new Set(), variants: [], badIds: new Set(), reasons: [] };
+}
+
+// 空のイベント列には帰属や加算の対象がない。全試行窓の被覆だけを通常の計測と同じ条件で確認する。
+export function confirmedEmptyEvents(run) {
+  if (run.usage?.mode !== 'events' || run.usage.rows?.length !== 0) return false;
+  const row = result();
+  reportWindow(observationOwner(run), row, null);
+  return row.reasons.length === 0;
 }
 
 // This is the sole calculation of an increment and its admissibility. Missing
@@ -798,7 +806,7 @@ function validateWindow(count, period, cutoffs) {
 function measurePrepared({ states, mismatchIds, counters }, period, cutoffs) {
   const results = states.map(() => result());
   const windows = new Map();
-  states.forEach((owner, i) => windows.set(owner, reportWindow(owner, results[i], period, cutoffs, i)));
+  states.forEach((owner, i) => windows.set(owner, reportWindow(owner, results[i], period, cutoffs?.[i])));
   compareExclusiveOverlaps(counters, windows);
   const positiveRunIndices = new Set();
   for (const [index, s] of states.entries()) {

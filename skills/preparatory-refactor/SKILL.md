@@ -104,7 +104,9 @@ preparatory refactor は、単なる候補出しで終わらせない。次で�
 
 - 実施する: 本命変更の owner graph 内で、外部挙動を変えず、focused verification で確認できる整理。
 - 分離する: public contract、config、serialization、state lifecycle、security boundary、package split、test boundary が主目的になり、専門 Skill の workflow が必要な整理。
-- 残す: 今回の本命変更と関係しない既存負債、または検証が別 task 規模になる整理。残す場合は file / function / helper 単位で理由を書く。
+- 残す: 今回の本命変更と関係しない既存負債。残す場合は file / function / helper 単位で理由を書く。
+
+必要な整理の検証が別 task 規模なら、本命の計画に検証まで組み込む。
 
 範囲が広がること自体は分離理由にしない。今回の owner graph 内で閉じられるなら、必要な caller / tests まで追って実施する。
 
@@ -126,7 +128,7 @@ file 分割で足りるか、新しい folder / package が必要かを先に判
 - やむを得ず同じ diff に含める場合は、どこまでが構造整理でどこからが挙動変更か説明できるようにする。
 - 新しい抽象化は、責務の owner を明確にする場合だけ導入する。
 - call site ごとの例外分岐、追加の boolean option、曖昧な helper、重複 fallback で症状だけを止めない。
-- owner graph 内の bounded refactor は、diff が少し広がっても実施する。見送る場合は、contract change、owner graph 外、検証不能、別 Skill 化のどれが理由か説明する。
+- owner graph 内の bounded refactor は、diff が少し広がっても実施する。見送る場合は、contract change、owner graph 外、検証不能、別 Skill 化のどれが理由か説明する。共通ハーネスでは「開発目標全体の進め方」に沿って、分離先の成果まで追う。
 
 ### 5. 実装後セルフレビュー
 

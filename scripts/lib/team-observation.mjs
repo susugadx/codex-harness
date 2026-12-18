@@ -95,15 +95,15 @@ function observedUsage(rows) {
   };
 }
 
-function modelTotals(entries, measurements, complete) {
+function modelTotals(entries, complete) {
   const groups = new Map();
-  entries.forEach((run, index) => {
+  for (const { run, usage } of entries) {
     const model = run.confirmedNonAi ? 'non-ai-ci' : run.model ?? 'unknown';
     const group = groups.get(model) ?? { rows: [], missingTarget: false };
     if (run.targetId === null) group.missingTarget = true;
-    else group.rows.push(measurements[index]);
+    else group.rows.push(usage);
     groups.set(model, group);
-  });
+  }
   return Object.fromEntries([...groups.keys()].sort().map(model => {
     const { rows, missingTarget } = groups.get(model);
     return [model, {
@@ -113,22 +113,25 @@ function modelTotals(entries, measurements, complete) {
   }));
 }
 
-function usageTotals(runs, rows, complete) {
-  if (complete && !rows.length) {
+function usageTotals(entries, complete) {
+  if (complete && !entries.length) {
     const empty = Object.fromEntries(counts.map(field => [field, 0]));
     return { observed: empty, total: empty, observationKeys: [], reasons: [], byModel: {},
       unattributed: { trials: 0, ...observedUsage([]) } };
   }
-  const located = rows.filter((_, index) => runs[index].targetId !== null);
-  const unlocated = rows.filter((_, index) => runs[index].targetId === null);
-  const combined = complete && unlocated.length === 0 && rows.every(row => row.total) ? sumUsage(rows.map(row => row.total)) : null;
+  const located = [], unlocated = [], reasons = new Set();
+  for (const { run, usage } of entries) {
+    (run.targetId === null ? unlocated : located).push(usage);
+    for (const reason of usage.reasons) reasons.add(reason);
+  }
+  const confirmed = complete && !unlocated.length && located.every(row => row.total);
+  const combined = confirmed ? sumUsage(located.map(row => row.total)) : null;
   const total = combined?.total != null ? combined : null;
-  const reasons = new Set(rows.flatMap(row => row.reasons));
   if (!complete) reasons.add('inventory-unconfirmed');
-  if (!rows.length) reasons.add('no-trials');
+  if (!entries.length) reasons.add('no-trials');
   if (unlocated.length) reasons.add('target-unconfirmed');
-  if (rows.length && complete && !unlocated.length && rows.every(row => row.total) && !total) reasons.add('total-overflow');
-  return { ...observedUsage(located), total, reasons: [...reasons].sort(), byModel: modelTotals(runs, rows, complete),
+  if (confirmed && !total) reasons.add('total-overflow');
+  return { ...observedUsage(located), total, reasons: [...reasons].sort(), byModel: modelTotals(entries, complete),
     unattributed: { trials: unlocated.length, ...observedUsage(unlocated) } };
 }
 
@@ -447,6 +450,18 @@ function periodAcceptance(work, period) {
   return { inWindow, statusInWindow, confirmed, prior: confirmed && !inWindow, outcome };
 }
 
+// 全仕事の原IDを一緒に照合する。試行IDは仕事ごとに再利用されるため、
+// 計測器の配列との対応をここで閉じ、正規化済みの試行そのものをキーにする。
+function measurementsByRun(works, period) {
+  const trials = works.flatMap(work => work.runs.map(run => ({ run, cutoff: work.acceptedAt })));
+  const rows = measureTeamUsage(trials.map(t => t.run), period, trials.map(t => t.cutoff));
+  return new Map(trials.map(({ run }, i) => [run, rows[i]]));
+}
+
+function measured({ originIds, ...row }) {
+  return { ...row, observationKeys: originIds.map(id => hash('usage-origin', id)).sort() };
+}
+
 export function observeTeam(input) {
   const { schemaVersion, scopeId, period, records } = input ?? {};
   if (schemaVersion !== 1 || !digest(scopeId) || !timestamp(period?.start) || !timestamp(period?.end) ||
@@ -463,22 +478,16 @@ export function observeTeam(input) {
   }
   const works = [...byWork.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   const { inventoryComplete: declared = false, comparison: plan } = input;
-  const cutoffByRun = works.flatMap(work => work.runs.map(() => work.acceptedAt));
-  const usage = measureTeamUsage(works.flatMap(work => work.runs), period, cutoffByRun);
-  const measured = ({ originIds, ...row }) => ({
-    ...row, observed: row.events === 0 && row.total === null ? null : row.observed,
-    observationKeys: originIds.map(id => hash('usage-origin', id)).sort(),
-  });
-  let index = 0;
+  const usage = measurementsByRun(works, period);
   const workReports = works.map(work => {
     const { runs } = work;
     const acceptance = periodAcceptance(work, period);
     const { inWindow: claimedInPeriod, confirmed: targetConfirmed, outcome } = acceptance;
     const accepted = claimedInPeriod && targetConfirmed;
     const entries = [];
-    const acceptedRuns = [], acceptedRows = [], conditionRuns = [], nonzeroUsageRuns = [];
+    const lifetimeEntries = [], conditionRuns = [];
     for (const run of runs) {
-      const { current, lifetime, positive } = usage[index++];
+      const { current, lifetime, positive } = usage.get(run);
       const finished = run.ended !== null && run.ended >= period.start && run.ended < period.end;
       // 期首ちょうどに終了した前期の試行も、終端と強度の根拠に残す。
       if (current || finished) {
@@ -493,11 +502,7 @@ export function observeTeam(input) {
       if (!claimedInPeriod) continue;
       // 受入時刻に瞬時完了した試行は実行条件だけに含める。
       if (lifetime || run.ended === work.acceptedAt) conditionRuns.push(run);
-      if (lifetime) {
-        acceptedRuns.push(run);
-        acceptedRows.push(measured(lifetime));
-        if (positive) nonzeroUsageRuns.push(run);
-      }
+      if (lifetime) lifetimeEntries.push({ run, usage: measured(lifetime), positive });
     }
     const started = work.start >= period.start && work.start < period.end;
     const periodRelevant = claimedInPeriod || acceptance.statusInWindow || entries.length > 0 || started;
@@ -514,8 +519,6 @@ export function observeTeam(input) {
     if (started) include(work.start, work.start);
     if (accepted) include(work.acceptedAt, work.acceptedAt);
     const activity = entries.filter(entry => entry.usage !== null);
-    const windowRuns = activity.map(entry => entry.run);
-    const windowRows = activity.map(entry => entry.usage);
     const trials = activity.map(({ run, times, usage }) => ({
       key: observationTrialKey(work.key, run.id), parent: run.parent === null ? null : observationTrialKey(work.key, run.parent),
       role: run.role, state: run.state, kind: run.kind, target: run.targetId === null ? null : hash(run.targetId),
@@ -525,7 +528,7 @@ export function observeTeam(input) {
       source: run.usage?.source ?? null, rework: run.rework,
       usage,
     }));
-    const acceptedUsage = usageTotals(acceptedRuns, acceptedRows, work.complete && targetConfirmed);
+    const acceptedUsage = usageTotals(lifetimeEntries, work.complete && targetConfirmed);
     if (!targetConfirmed) acceptedUsage.reasons.push('acceptance-target-unconfirmed');
     const workInventoryComplete = !work.editGap && (declared || work.complete);
     // 受入までの試行には仕事全体の確認が必要。期間の活動には期首の終端も含める。
@@ -536,7 +539,7 @@ export function observeTeam(input) {
       view: {
         key: work.key, accepted, acceptedAt: work.acceptedAt, category: work.category, outcome,
         difficulty: work.difficulty, arm: work.arm, reviewMode: work.reviewMode,
-        usage: usageTotals(windowRuns, windowRows, workInventoryComplete),
+        usage: usageTotals(activity, workInventoryComplete),
         elapsedInPeriodMs: !timeUnconfirmed && timeBounds.end >= timeBounds.start ? timeBounds.end - timeBounds.start : null,
         elapsedThroughAcceptanceMs: accepted ? work.acceptedAt - work.start : null,
         stages: stageTotals(entries, workInventoryComplete, ledgerRoles(work.reviewMode)), trials, localReview,
@@ -550,10 +553,11 @@ export function observeTeam(input) {
       },
       accepted, claimedInPeriod, priorAccepted: acceptance.prior, periodRelevant,
       work: { ...work, outcome, localReview },
-      lifetime: { ...acceptedUsage, targetConfirmed }, conditionRuns, usageRuns: acceptedRuns,
-      nonzeroUsageRuns,
-      possibleUsageRuns: acceptedRuns.filter((_, index) => acceptedRows[index].total?.total !== 0),
-      entries, windowRuns, windowRows,
+      lifetime: { ...acceptedUsage, targetConfirmed }, conditionRuns,
+      usageRuns: lifetimeEntries.map(entry => entry.run),
+      nonzeroUsageRuns: lifetimeEntries.filter(entry => entry.positive).map(entry => entry.run),
+      possibleUsageRuns: lifetimeEntries.filter(entry => entry.usage.total?.total !== 0).map(entry => entry.run),
+      entries, activity,
     };
   });
   const visibleReports = workReports.filter(report => report.periodRelevant);
@@ -570,8 +574,7 @@ export function observeTeam(input) {
     const visible = matching.filter(report => report.periodRelevant);
     return visible.length ? [[value, summarize(visible, matching)]] : [];
   }));
-  const workload = (members, confirmed) => usageTotals(members.flatMap(report => report.windowRuns),
-    members.flatMap(report => report.windowRows), confirmed);
+  const workload = (members, confirmed) => usageTotals(members.flatMap(report => report.activity), confirmed);
   const summary = (members, matching) => ({ works: members.length, periodUsage: workload(members, complete(matching)),
     acceptedLifetimeTokens: statistics(members.filter(report => report.accepted).map(
       report => report.lifetime.total?.total ?? null)) });

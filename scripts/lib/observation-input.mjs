@@ -3,7 +3,7 @@ import { reviewModeOf } from './work.mjs';
 import { digest, validId, validStart, validTrialKind, validTrialRole, validTrialState } from './work-trials.mjs';
 
 export { validTrialState } from './work-trials.mjs';
-import { measureUsage } from './usage-measurement.mjs';
+import { confirmedEmptyEvents } from './usage-measurement.mjs';
 
 export const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 const quantity = value => {
@@ -49,10 +49,6 @@ const arms = ['A', 'B', 'B63', 'C'];
 const models = ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra'];
 const inputCounts = ['input', 'cachedInput', 'output', 'reasoning'];
 export const counts = Object.freeze([...inputCounts, 'total']);
-const nonAiCi = trial => trial.role === 'ci' && trial.ended !== null &&
-  trial.usage?.scope === 'exclusive' && trial.usage.complete &&
-  trial.usage.mode === 'events' && trial.usage.rows?.length === 0 &&
-  measureUsage([trial], null)[0].total?.total === 0;
 export const outcomes = Object.freeze(['accepted', 'acceptance-unconfirmed', 'failed', 'stopped', 'unaccepted', 'unknown']);
 
 // 旧記録も予約の欠測が判明したら未確認。作業がなかったとの確認は別に受け取る。
@@ -176,7 +172,8 @@ function run(attempt, meta) {
     usage: usageInput(meta?.usage),
   };
   const hasModelRecord = meta && ['verified', 'model', 'modelEvidence', 'effort', 'speed'].some(key => Object.hasOwn(meta, key));
-  return { ...trial, confirmedNonAi: !hasModelRecord && nonAiCi(trial) };
+  const confirmedNonAi = !hasModelRecord && trial.role === 'ci' && confirmedEmptyEvents(trial);
+  return { ...trial, confirmedNonAi };
 }
 
 function outcomeHistory(entries = [], start) {

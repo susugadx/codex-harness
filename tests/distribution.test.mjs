@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { inventory, selectAssets } from './helpers/distribution-inventory.mjs';
 import {
-  advisor, fixture, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
+  advisor, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
   stateFile, succeeded, worker,
 } from './helpers/distribution.mjs';
 
@@ -48,58 +48,93 @@ test('production manifest inventories 30 skills, policy, five roles and their pr
   }
 });
 
-test('inventory detects omissions, missing declarations and duplicates while excluding unmanaged files', (t) => {
-  const f = fixture(t);
-  const matches = () => {
-    const { candidates, declared } = inventory(f.source, f.manifest);
-    return JSON.stringify(candidates) === JSON.stringify(declared);
-  };
-  assert.equal(matches(), true);
-  rmSync(path.join(f.source, 'policy/windows/AGENTS.md'));
-  assert.equal(matches(), false, 'a declared policy is missing');
-  put(f.source, 'policy/windows/AGENTS.md', 'fictional policy');
-  put(f.source, 'agents/aux-bot.toml', 'fictional role');
-  assert.equal(matches(), false, 'a distributable role is unregistered');
-  f.manifest.artifacts.push({ sourceRoot: 'agents', files: ['aux-bot.toml'] });
-  assert.equal(matches(), true);
-  const role = name => ({ source: name, relative: name, destination: `.codex/agents/${name}`, kind: 'Roles' });
-  const reference = name => ({ source: name, relative: name,
-    destination: `.agents/skills/example-skill/${name}`, kind: 'Skills' });
-  assert.deepEqual(selectAssets(f.source, [role('aux.toml'), role('aux-bot.toml'),
-    reference('refs./x.md'), reference('refs /x.md'), reference('refs/x.md'), reference('refs/x.backup')]),
+function inventoryFixture(t) {
+  const { root } = newSandbox(t);
+  const rules = 'scripts/HarnessDistribution.Paths.ps1';
+  put(root, rules, get(repository, rules));
+  put(root, 'policy/windows/AGENTS.md', 'fictional policy');
+  put(root, 'agents/example.toml', 'fictional role');
+  put(root, 'skills/example-skill/SKILL.md', 'fictional skill');
+  const skillFiles = ['SKILL.md'];
+  const manifest = { artifacts: [
+    { sourceRoot: 'policy/windows', files: ['AGENTS.md'] },
+    { sourceRoot: 'agents', files: ['example.toml'] },
+    { sourceRoot: 'skills/example-skill', files: skillFiles }
+  ] };
+  return { root, manifest, skillFiles };
+}
+
+const originalAssets = ['agents/example.toml', 'policy/windows/AGENTS.md', 'skills/example-skill/SKILL.md'];
+
+test('inventory identifies missing policy and unlisted roles from independent lists', t => {
+  const { root, manifest } = inventoryFixture(t);
+  assert.deepEqual(inventory(root, manifest), { candidates: originalAssets, declared: originalAssets });
+
+  rmSync(path.join(root, 'policy/windows/AGENTS.md'));
+  const missing = inventory(root, manifest);
+  assert.deepEqual(missing.candidates, ['agents/example.toml', 'skills/example-skill/SKILL.md']);
+  assert.deepEqual(missing.declared, originalAssets);
+  put(root, 'policy/windows/AGENTS.md', 'fictional policy');
+
+  put(root, 'agents/aux-bot.toml', 'fictional role');
+  const candidatesWithRole = ['agents/aux-bot.toml', ...originalAssets];
+  assert.deepEqual(inventory(root, manifest), { candidates: candidatesWithRole, declared: originalAssets });
+  manifest.artifacts.push({ sourceRoot: 'agents', files: ['aux-bot.toml'] });
+  assert.deepEqual(inventory(root, manifest), { candidates: candidatesWithRole, declared: candidatesWithRole });
+});
+
+test('skill inventory detects same-count substitutions, missing sources and duplicate declarations', t => {
+  const { root, manifest, skillFiles } = inventoryFixture(t);
+  const source = 'references/new.md';
+  const fullName = 'skills/example-skill/' + source;
+  const assets = [...originalAssets, fullName];
+  put(root, fullName, 'new fixture');
+  assert.deepEqual(inventory(root, manifest), { candidates: assets, declared: originalAssets });
+  skillFiles.push(source);
+  assert.deepEqual(inventory(root, manifest), { candidates: assets, declared: assets });
+
+  skillFiles[1] = 'missing.md';
+  assert.deepEqual(inventory(root, manifest), {
+    candidates: assets, declared: [...originalAssets, 'skills/example-skill/missing.md']
+  });
+  skillFiles[1] = source;
+  rmSync(path.join(root, fullName));
+  assert.deepEqual(inventory(root, manifest), { candidates: originalAssets, declared: assets });
+  put(root, fullName, 'new fixture');
+
+  skillFiles.push('missing.md');
+  assert.deepEqual(inventory(root, manifest), {
+    candidates: assets, declared: [...originalAssets, 'skills/example-skill/missing.md', fullName]
+  });
+  skillFiles[2] = 'SKILL.md';
+  assert.deepEqual(inventory(root, manifest), {
+    candidates: assets, declared: [...originalAssets, fullName, 'skills/example-skill/SKILL.md'].sort()
+  });
+});
+
+test('distribution path classification distinguishes managed names, exclusions and classifier failure', t => {
+  const { root } = newSandbox(t);
+  const role = name => ({ source: name, relative: name, destination: '.codex/agents/' + name, kind: 'Roles' });
+  const ref = name => ({ source: name, relative: name, destination: '.agents/skills/example-skill/' + name, kind: 'Skills' });
+  assert.deepEqual(selectAssets(repository, [role('aux.toml'), role('aux-bot.toml'),
+    ref('refs./x.md'), ref('refs /x.md'), ref('refs/x.md'), ref('refs/x.backup')]),
   ['aux-bot.toml', 'refs/x.md', 'refs/x.backup']);
-  assert.deepEqual(selectAssets(f.source, []), []);
-  assert.deepEqual(selectAssets(f.source, [role('aux-bot.toml')]), ['aux-bot.toml']);
-  assert.throws(() => selectAssets(path.join(f.root, 'missing'), [role('aux-bot.toml')]),
-    /asset classification failed/);
-  put(f.source, 'skills/invalid_name/SKILL.md', 'not a valid skill ID');
-  assert.equal(matches(), true);
-  put(f.source, 'skills/example-skill/references/new.md', 'new fixture');
-  assert.equal(matches(), false);
-  f.manifest.artifacts[1].files.push('references/new.md');
-  assert.equal(matches(), true);
-  f.manifest.artifacts[1].files[1] = 'missing.md';
-  assert.equal(matches(), false, 'same count cannot hide a replacement');
-  f.manifest.artifacts[1].files[1] = 'references/new.md';
-  rmSync(path.join(f.source, 'skills/example-skill/references/new.md'));
-  assert.equal(matches(), false, 'a declared source is missing');
-  put(f.source, 'skills/example-skill/references/new.md', 'new fixture');
-  f.manifest.artifacts[1].files.push('missing.md');
-  assert.equal(matches(), false);
-  f.manifest.artifacts[1].files.pop();
-  f.manifest.artifacts[1].files.push('SKILL.md');
-  assert.equal(matches(), false);
-  f.manifest.artifacts[1].files.pop();
-  put(f.source, 'skills/example-skill/notes.txt', 'not a distributable format');
-  put(f.source, 'skills/example-skill/references/draft notes.md', 'not a valid asset path');
-  put(f.source, 'skills/example-skill/references/-draft.md', 'not a valid asset path');
-  put(f.source, 'policy/windows/notes.md', 'not the policy entry');
-  put(f.source, 'agents/notes.txt', 'not a role');
-  assert.equal(matches(), true);
-  put(f.source, 'skills/example-skill/references/old.backup', 'distributable backup');
-  assert.equal(matches(), false);
-  f.manifest.artifacts[1].files.push('references/old.backup');
-  assert.equal(matches(), true);
+  assert.deepEqual(selectAssets(repository, []), []);
+  assert.deepEqual(selectAssets(repository, [role('aux-bot.toml')]), ['aux-bot.toml']);
+  assert.throws(() => selectAssets(path.join(root, 'missing'), [role('aux-bot.toml')]), /asset classification failed/);
+});
+
+test('unmanaged source entries stay excluded, and a valid backup reference must be declared', t => {
+  const { root, manifest, skillFiles } = inventoryFixture(t);
+  for (const filename of ['skills/invalid_name/SKILL.md', 'skills/example-skill/notes.txt',
+    'skills/example-skill/references/draft notes.md', 'skills/example-skill/references/-draft.md',
+    'policy/windows/notes.md', 'agents/notes.txt']) put(root, filename, 'excluded fixture');
+  assert.deepEqual(inventory(root, manifest), { candidates: originalAssets, declared: originalAssets });
+  put(root, 'skills/example-skill/references/old.backup', 'distributable backup');
+  const assets = [...originalAssets, 'skills/example-skill/references/old.backup'];
+  assert.deepEqual(inventory(root, manifest), { candidates: assets, declared: originalAssets });
+  skillFiles.push('references/old.backup');
+  assert.deepEqual(inventory(root, manifest), { candidates: assets, declared: assets });
 });
 
 test('full isolated package supports default Plan, Apply, Verify, no-op update and Restore', (t) => {

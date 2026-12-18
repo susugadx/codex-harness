@@ -124,34 +124,54 @@ test('V76: ローカルの P2 三件の根拠と独立確認を検証し、呼�
   assert.deepEqual(input, snapshot);
 });
 
-test('欠落・未取得は指摘ゼロにせず、古い証拠と未完了の検査は終了を止める', async t => {
+test('検査の原文・件数・実行条件の不足は、それぞれの検査で保留する', async t => {
+  const local = 'local-review';
+  const cloud = 'cloud-review';
+  const qa = 'harness-qa';
   const cases = [
-    ['missing local', e => { delete e.reviews.local; }, 'local-review'],
-    ['unreadable cloud', e => { e.reviews.cloud.readOk = false; }, 'cloud-review'],
-    ['missing QA response', e => e.roles.shift(), 'harness-qa'],
-    ['missing mapping', e => { delete e.reviews.mapping; }],
-    ['mapping for another target', e => { e.reviews.mapping.targetId = sha256('another target'); }],
-    ['mapping for another head', e => { e.reviews.mapping.head = oldHead; }],
-    ['local partial input', e => { e.reviews.local.fullInput = false; }],
-    ['local impact unavailable', e => { e.reviews.local.complete = false; }, 'local-review'],
-    ['local wrong effort', e => { e.reviews.local.effort = 'medium'; }],
-    ['cloud old head', e => { e.reviews.cloud.head = oldHead; }],
-    ['cloud lacks settings evidence', e => { delete e.reviews.cloud.settingRef; }],
-    ['failed CI', e => { e.reviews.ci.passed = false; }],
-    ['CI for another head', e => { e.reviews.ci.head = oldHead; }],
-    ['uncollected attempt', e => reserve(e.work, { id: 'pending', agent: 'reader', role: 'explorer' }, 3)],
-    ['QA count mismatch', e => { e.roles[0].count = 1; }],
-    ['local count mismatch', e => { e.reviews.local.count = 1; }],
-    ['cloud count mismatch', e => { e.reviews.cloud.count = 1; }]
+    ['ローカル原文なし', e => { delete e.reviews.local; }, local, '最新対象の証拠なし'],
+    ['Cloud 原文が読めない', e => { e.reviews.cloud.readOk = false; }, cloud, '最新対象の証拠なし'],
+    ['QA 応答なし', e => e.roles.shift(), qa, '有効な独立証拠なし'],
+    ['ローカルの入力が一部', e => { e.reviews.local.fullInput = false; }, local, '検査未完了または実行条件不足'],
+    ['ローカルの影響調査が未完了', e => { e.reviews.local.complete = false; }, local, '検査未完了または実行条件不足'],
+    ['ローカルの強度違い', e => { e.reviews.local.effort = 'medium'; }, local, '検査未完了または実行条件不足'],
+    ['Cloud の HEAD が古い', e => { e.reviews.cloud.head = oldHead; }, cloud, '最新対象の証拠なし'],
+    ['Cloud の設定証拠なし', e => { delete e.reviews.cloud.settingRef; }, cloud, '検査未完了または実行条件不足'],
+    ['QA 件数不一致', e => { e.roles[0].count = 1; }, qa, '所見件数不一致または必須項目不足'],
+    ['ローカル件数不一致', e => { e.reviews.local.count = 1; }, local, '所見件数不一致または必須項目不足'],
+    ['Cloud 件数不一致', e => { e.reviews.cloud.count = 1; }, cloud, '所見件数不一致または必須項目不足']
   ];
-  for (const [name, change, source] of cases) await t.test(name, () => {
+  for (const [name, change, source, reason] of cases) await t.test(name, () => {
     const input = fixture();
     change(input);
     const result = finish(input);
     assert.equal(result.status, blocked);
-    assert.ok(result.problems.length > 0);
+    assert.ok(result.problems.includes(source + ' の' + reason), JSON.stringify(result.problems));
     assert.equal(result.findingSummary.outcome, 'blocked');
-    if (source) assert.equal(result.findingSummary.bySource[source], null);
+    assert.equal(result.findingSummary.bySource[source], null);
+  });
+});
+
+test('原文が揃っていても HEAD の対応・CI・未回収の担当を照合する', async t => {
+  const mapping = '検証対象と最新 HEAD の対応不足';
+  const ci = '最新 HEAD の必須 CI 未確認';
+  const cases = [
+    ['対応なし', e => { delete e.reviews.mapping; }, mapping],
+    ['別の検証対象との対応', e => { e.reviews.mapping.targetId = sha256('another target'); }, mapping],
+    ['別 HEAD との対応', e => { e.reviews.mapping.head = oldHead; }, mapping],
+    ['CI 失敗', e => { e.reviews.ci.passed = false; }, ci],
+    ['別 HEAD の CI', e => { e.reviews.ci.head = oldHead; }, ci],
+    ['担当が未回収', e => reserve(e.work, { id: 'pending', agent: 'reader', role: 'explorer' }, 3), '未回収の担当あり']
+  ];
+  assert.deepEqual(finish(fixture()).problems, []);
+  for (const [name, change, reason] of cases) await t.test(name, () => {
+    const input = fixture();
+    change(input);
+    const result = finish(input);
+    assert.equal(result.status, blocked);
+    assert.ok(result.problems.includes(reason), JSON.stringify(result.problems));
+    assert.equal(result.findingSummary.outcome, 'blocked');
+    assert.deepEqual(result.findingSummary.bySource, zeroCounts);
   });
 });
 

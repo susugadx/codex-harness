@@ -340,31 +340,43 @@ test('strict comparison evidence and candidate key survive projection, unavailab
   assert.equal(partial.comparison.overall.reduction, null);
 });
 
-test('ambiguous or malformed inputs fail closed, without disclosing the original record', () => {
-  const item = job('private-job');
-  for (const invalid of [
-    { ...batch(), window: { kind: 'weekly', endDate: '2026-12-17' } },
-    { ...batch(), window: { kind: 'daily', endDate: '2026-02-30' } },
-    { ...batch(), period: { start, end } },
-    { ...batch(), records: [] },
-    batch({ ...item, workId: 'other' }),
-    batch({ ...item, attempts: [{ id: 'missing' }] }),
-    batch({ ...item, ledger: null }),
-    batch(item, { project, workId: item.workId, ledger: null }),
-    batch({ ...item, arm: 'A63High' }),
-    batch({ ...item, measurement: {} }),
-  ]) assert.throws(() => observeWorkRecords(invalid));
-  const valid = JSON.stringify(batch(item));
+test('仕事投影は期間指定と台帳の帰属・追加入力を照合する', () => {
+  const current = job('private-job');
+  assert.equal(observeWorkRecords(batch(current)).usage.observed.total, 17);
+  const cases = [
+    ['週次の締め曜日', { ...batch(), window: { kind: 'weekly', endDate: '2026-12-17' } }, /invalid closing date/],
+    ['暦日にない日付', { ...batch(), window: { kind: 'daily', endDate: '2026-02-30' } }, /invalid closing date/],
+    ['期間の二重指定', { ...batch(), period: { start, end } }, /invalid work batch/],
+    ['直接入力と仕事の混在', { ...batch(), records: [] }, /invalid work batch/],
+    ['台帳が別の仕事', batch({ ...current, workId: 'other' }), /invalid work supplement/],
+    ['試行が台帳にない', batch({ ...current, attempts: [{ id: 'missing' }] }), /unmatched measurement trial/],
+    ['未取得の台帳への補足', batch({ ...current, ledger: null }), /unbound measurement/],
+    ['同じ台帳の取得状態が矛盾', batch(current, { project, workId: current.workId, ledger: null }), /inconsistent ledger availability/],
+    ['比較名の分類が不明', batch({ ...current, arm: 'A63High' }), /invalid observation classification/],
+    ['補足が二重', batch({ ...current, measurement: {} }), /invalid work supplement/],
+  ];
+  for (const [label, input, reason] of cases) {
+    assert.throws(() => observeWorkRecords(input), reason, label);
+  }
+});
+
+test('観測 CLI は不正入力を固定メッセージで拒否し、入力原文を出力しない', () => {
+  const current = job('private-job');
+  const valid = JSON.stringify(batch(current));
   const padded = valid.padEnd(2 * 1024 * 1024);
   assert.equal(runObservation(padded, ['--from-work']).status, 0);
-  for (const input of [batch({ ...item, workId: 'other' }), Buffer.from([0xff]), padded + ' ']) {
-    const result = runObservation(input, ['--from-work']);
-    assert.equal(result.status, 2);
-    assert.equal(result.stdout, '');
-    assert.equal(result.stderr.trim(), 'Invalid team observation input. See docs/team-observation.md.');
+  for (const [label, input, args] of [
+    ['帰属違い', batch({ ...current, workId: 'other' }), ['--from-work']],
+    ['UTF-8 不正', Buffer.from([0xff]), ['--from-work']],
+    ['サイズ超過', padded + ' ', ['--from-work']],
+    ['位置引数', batch(current), ['--from-work', 'private-path']],
+    ['直接入力と仕事の混在', { ...batch(current), period: { start, end }, records: [] }, []]
+  ]) {
+    const result = runObservation(input, args);
+    assert.equal(result.status, 2, label);
+    assert.equal(result.stdout, '', label);
+    assert.equal(result.stderr.trim(), 'Invalid team observation input. See docs/team-observation.md.', label);
   }
-  assert.equal(runObservation(batch(item), ['--from-work', 'private-path']).status, 2);
-  assert.equal(runObservation({ ...batch(item), period: { start, end }, records: [] }).status, 2);
 });
 
 test('documented projection hides malformed ledger contents and feeds normal records to the CLI', t => {

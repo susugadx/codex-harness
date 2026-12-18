@@ -692,6 +692,9 @@ test('重大所見を修正したときは両原文と別対象での修正証�
   ]) {
     const copy = structuredClone(input);
     change(copy);
+    // Keep the follow-up consistent with the decision to exercise the other validation checks.
+    const { confirmation: followUp, ...changedDecision } = copy.findingDispositions[0];
+    followUp.decision = structuredClone(changedDecision);
     const result = finish(copy);
     assert.equal(result.status, blocked, String(change));
     assert.equal(result.findingSummary.carryForward.length, 1, String(change));

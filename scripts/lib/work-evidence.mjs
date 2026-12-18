@@ -313,7 +313,7 @@ function versionEvidence(versions, metrics, ledger, supplements, external, work,
     unknownKinds: ledger.attempts.filter(a => a.kind == null).length,
     inspections: inspections.size ? [...inspections.values()] : null,
     checks: [...checks.values()].map(({ started, ended, ...timing }) => timing),
-    turns: [...turns.values()],
+    turns,
   };
 }
 
@@ -431,7 +431,7 @@ function project(job, evidence, withheld) {
     result.inventoryComplete = false;
     issues.add('edit-reservation-unavailable');
   }
-  const snapshot = versionEvidence(versions, evidence.metrics, bound, supplements, external, work, bind, original, issues);
+  const { turns, ...snapshot } = versionEvidence(versions, evidence.metrics, bound, supplements, external, work, bind, original, issues);
   if (!snapshot.formalVersions) issues.add('formal-targets-unavailable');
   if (versions.some(v => Object.keys(roles).some(k => v[k]?.incomplete === true || v[k]?.readOk === false || v[k]?.complete === false)))
     issues.add('inspection-incomplete');
@@ -466,7 +466,6 @@ function project(job, evidence, withheld) {
     ? currentReview(job.ledger, evidence.versions ?? [], records, external, settingsFor)
     : reviewObservation(work, { ...bound, attempts }, records, versions);
 
-
   // 窓が欠けて集計対象から外す試行も、保存済みのターンとの照合には含める。
   const keys = [...supplements.values(), ...external.values()].map(a => a.turnEvidence).filter(k => k != null);
   check(keys.every(digest) && new Set(keys).size === keys.length);
@@ -474,9 +473,10 @@ function project(job, evidence, withheld) {
     if (entry.role !== 'local-review') continue;
     const { usage, started, ended, state } = entry;
     if (started != null && ended != null && state != null && state !== 'running') continue;
-    const key = observationTrialKey(work, id);
-    const turn = snapshot.turns.find(t => t.trial === key);
-    if (!turn && !evidence.responses?.some(r => r.attemptId === id)) continue;
+    // 版の記録と直接追補は既に試行へ照合済み。直接追補だけなら表示用のターンはない。
+    const settings = settingsFor(id);
+    if (!settings) continue;
+    const turn = turns.get(settings.key);
     // 片側だけでも取得済みの境界と照合する。累積の片端観測も欠けた側を復元しない。
     const rows = usageInput(usage)?.rows ?? [];
     for (const row of rows) {
@@ -533,7 +533,9 @@ function project(job, evidence, withheld) {
   if (result.quality?.followupMs == null) issues.add('followup-unavailable');
   // CLI と同じ構造・列挙値・試行窓の検証を投影の返却前に行う。計測は行わない。
   normalizeRecord({ project, work: ledger, measurement: result });
-  return { job: result, snapshot: { work, reviewMode: reviewModeOf(ledger), ...snapshot, review, issues: [...issues] } };
+  return { job: result, snapshot: {
+    work, reviewMode: reviewModeOf(ledger), ...snapshot, turns: [...turns.values()], review, issues: [...issues],
+  } };
 }
 
 // 窓のない試行に帰属する原応答は、他の仕事を含めて別の写しだけを計上しない。

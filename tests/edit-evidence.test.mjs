@@ -88,13 +88,13 @@ test('別の作業先だけで無変更の試行を回収した仕事と変更�
 });
 
 test('再開時に保存済みの親予約と担当・checkout・パスが一致する', t => {
-  const { dir, root, git, put, start, check } = fixture(t);
+  const { dir, git, put, start, check } = fixture(t);
   start(parent);
   const ticket = check(parent, ['a']);
   put('a', 'interrupted before staging');
   assert.deepEqual(check(parent, ['src/new']), ticket);
   const other = ledgerDirectory(t, 'unrelated-tree-');
-  git('clone', '-q', '--no-hardlinks', root, other);
+  git('init', '-q', '--template=', other);
 
   for (const [label, change] of [
     ['試行', { id: 'wrong' }], ['担当', { agent: 'wrong' }], ['checkout', { checkout: 'wrong' }],

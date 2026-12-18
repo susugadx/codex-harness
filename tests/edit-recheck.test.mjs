@@ -38,7 +38,9 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   assert.throws(target, /ownership/);
   completeSurvey({ ...retry('newplan'), task: 'plan', dependsOn: ['update'] });
   assert.throws(target, /ownership/);
-  assert.ok(finish(evidence(readLedger(dir), before)).problems.includes('編集予約と固定対象の照合不足'));
+  const invalidated = finish(evidence(readLedger(dir), before));
+  assert.equal(invalidated.findingSummary.outcome, 'blocked');
+  assert.ok(invalidated.problems.includes('編集予約と固定対象の照合不足'));
   const logOnly = { ...parent, ...retry('log'), writes: ['a'], dependsOn: ['newplan'] };
   start(logOnly);
   const ticket = check(logOnly);
@@ -47,7 +49,9 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   assert.throws(() => collect(ticket, 'completed', ''), /recheck/);
   collect(ticket);
   assert.throws(target, /ownership/);
-  assert.ok(finish(evidence(readLedger(dir), before)).problems.includes('編集予約と固定対象の照合不足'));
+  const withoutRecheck = finish(evidence(readLedger(dir), before));
+  assert.equal(withoutRecheck.findingSummary.outcome, 'blocked');
+  assert.ok(withoutRecheck.problems.includes('編集予約と固定対象の照合不足'));
   assert.throws(() => resumeLedger(dir, workId, work => {
     work.attempts.at(-1).changes.recheck = sha256('late');
     return work;
@@ -65,38 +69,48 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   assert.throws(target, /ownership/);
   confirm('unrelated', ['a'], ['update']);
   assert.throws(target, /ownership/);
-  confirm('reviewed', ['a'], ['newplan']);
-  assert.deepEqual(finish(evidence(readLedger(dir), target(['a']))).problems, []);
+  completeSurvey({ id: 'extra', task: 'extra' });
+  confirm('reviewed', ['a'], ['newplan', 'extra']);
+  confirm('later', ['src'], []);
+  const reviewed = target();
+  assert.deepEqual(finish(evidence(readLedger(dir), reviewed)).problems, []);
+  completeSurvey({ ...retry('extra2'), task: 'extra' });
+  assert.throws(target, /ownership/);
+  assert.equal(finish(evidence(readLedger(dir), reviewed)).findingSummary.outcome, 'blocked');
+  confirm('one', ['a'], ['extra2']);
+  assert.throws(target, /ownership/);
+  confirm('both', ['a'], ['newplan', 'extra2']);
+  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
 });
 
-test('再確認が追加の入力更新で失効しても、元の確認範囲を現行入力で取り直す', t => {
+test('再確認後に間接入力だけが更新されると、別パス回収後の固定・受入が失効する', t => {
   const { dir, git, put, start, check, collect, target, completeSurvey } = fixture(t);
-  completeSurvey({ id: 'logic', task: 'logic' });
-  start({ ...parent, dependsOn: ['logic'], writes: ['a'] });
-  const ticket = check(parent, ['a']);
+  completeSurvey({ id: 'source', task: 'survey' });
+  completeSurvey({ id: 'plan', task: 'plan', dependsOn: ['source'] });
+  start({ ...parent, dependsOn: ['plan'], writes: ['a'] });
+  const original = check(parent, ['a']);
   put('a', 'calculation');
   git('add', 'a');
-  collect(ticket);
+  collect(original);
 
-  const update = id => ({ id, kind: 'fix', progress: sha256(id) });
-  const recheck = (id, dependsOn) => {
-    const request = { ...parent, ...update(id), writes: ['a'], dependsOn };
+  const fixRequest = id => ({ id, kind: 'fix', progress: sha256(id) });
+  const recheck = (id, writes, dependsOn) => {
+    const request = { ...parent, ...fixRequest(id), writes, dependsOn };
     start(request);
     collect(check(request), 'completed', sha256('verified ' + id));
   };
-  completeSurvey({ ...update('logic2'), task: 'logic' });
-  completeSurvey({ id: 'sample', task: 'sample' });
-  recheck('confirmed', ['logic2', 'sample']);
-  const reviewed = target(['a']);
-  assert.deepEqual(finish(evidence(readLedger(dir), reviewed)).problems, []);
+  recheck('confirmed', ['a'], ['plan']);
+  recheck('unrelated-later', ['src'], []);
+  const verified = target(['a']);
+  assert.deepEqual(finish(evidence(readLedger(dir), verified)).problems, []);
 
-  completeSurvey({ ...update('sample2'), task: 'sample' });
+  completeSurvey({ ...fixRequest('source2'), task: 'survey' });
   assert.throws(() => target(['a']), /ownership/);
-  assert.ok(finish(evidence(readLedger(dir), reviewed)).problems.includes('編集予約と固定対象の照合不足'));
+  assert.ok(finish(evidence(readLedger(dir), verified)).problems.includes('編集予約と固定対象の照合不足'));
 
-  recheck('only-sample', ['sample2']);
+  completeSurvey({ ...fixRequest('plan2'), task: 'plan', dependsOn: ['source2'] });
   assert.throws(() => target(['a']), /ownership/);
-  recheck('both-inputs', ['logic2', 'sample2']);
+  recheck('confirmed-again', ['a'], ['plan2']);
   assert.deepEqual(finish(evidence(readLedger(dir), target(['a']))).problems, []);
 });
 

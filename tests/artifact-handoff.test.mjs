@@ -290,35 +290,107 @@ test('interruption after publishing leaves a single-link result that retry can r
   assert.equal(readFileSync(retried.json.local.file, 'utf8'), input);
 });
 
-test('parallel publication of the same bytes returns one complete single-link artifact', async t => {
-  const f = fixture(t);
-  const input = 'concurrent publication\n';
-  const exe = realpathSync.native(process.execPath);
-  const save = () => new Promise((resolve, reject) => {
-    const child = spawn(exe, [script, 'save', ...f.local], { cwd: f.repo, timeout: 15000 });
-    child.on('error', reject);
-    child.stdin.on('error', reject);
+function observeSaveChild(f, input, slot) {
+  return new Promise(resolve => {
+    const report = { slot, startedAt: null, endedAt: null, status: null, signal: null, errors: [], reply: 'missing' };
     let stdout = '';
+    function close(status, signal) {
+      Object.assign(report, { endedAt: new Date().toISOString(), status, signal });
+      let local;
+      if (stdout.trim()) {
+        report.reply = 'invalid';
+        try {
+          const reply = JSON.parse(stdout);
+          if (reply?.error === 'artifact_operation_failed') {
+            // This public error groups internal exceptions whose cause is unknown to the caller.
+            report.reply = 'artifact_operation_failed';
+          } else if (typeof reply?.error === 'string') {
+            report.reply = 'other-cli-error';
+          } else if (typeof reply?.local?.file === 'string' && typeof reply.local.sha256 === 'string') {
+            report.reply = 'saved';
+            local = reply.local;
+          }
+        } catch {
+          // Keep the invalid reply classification without exposing child output.
+        }
+      }
+      resolve({ report, local });
+    }
+
+    let child;
+    try {
+      child = spawn(f.exe, [script, 'save', ...f.local], { cwd: f.repo, timeout: 15000 });
+    } catch {
+      report.errors.push('spawn');
+      close(null, null);
+      return;
+    }
+    child.once('spawn', () => { report.startedAt = new Date().toISOString(); });
+    child.on('error', () => { report.errors.push('child'); });
+    for (const stream of ['stdin', 'stdout', 'stderr']) {
+      child[stream].on('error', () => { report.errors.push(stream); });
+    }
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', data => { stdout += data; });
-    child.on('close', status => resolve({ status, stdout }));
+    child.stderr.resume();
+    // Wait for stream teardown even when the child or its input reports an error.
+    child.once('close', close);
     child.stdin.end(input);
   });
-  for (const fromEmpty of [false, true]) {
-    const published = await Promise.all(Array.from({ length: 6 }, save));
-    const files = new Set();
-    for (const result of published) {
-      assert.equal(result.status, 0, result.stdout);
-      const { local } = JSON.parse(result.stdout);
-      files.add(local.file);
-      assert.equal(local.sha256, sha256(input));
+}
+
+function fixtureDirectory(directory) {
+  const entry = lstatSync(directory, { throwIfNoEntry: false });
+  if (entry && !entry.isDirectory()) throw new Error('unexpected fixture directory type');
+  return entry;
+}
+
+function observePublishedFile(ledger, input, digest) {
+  const state = { scopes: null, versions: null, file: 'unobserved', links: null, contentMatches: null, hashMatches: null };
+  let file;
+  try {
+    // Find the artifact in the fixture, independently of receipts that may be absent or wrong.
+    const artifacts = path.join(ledger, 'artifacts');
+    const scopes = fixtureDirectory(artifacts) ? readdirSync(artifacts) : [];
+    state.scopes = scopes.length;
+    if (scopes.length === 0) state.file = 'missing';
+    if (scopes.length !== 1) return { state };
+
+    const scope = path.join(artifacts, scopes[0]);
+    if (!fixtureDirectory(scope)) throw new Error('fixture scope disappeared');
+    state.versions = readdirSync(scope).length;
+    const version = path.join(scope, digest);
+    file = path.join(version, 'artifact.md');
+    const entry = fixtureDirectory(version) && lstatSync(file, { throwIfNoEntry: false });
+    state.file = !entry ? 'missing' : entry.isFile() ? 'regular' : 'unexpected-type';
+    if (entry?.isFile()) {
+      state.links = entry.nlink;
+      const bytes = entry.size === input.length ? readFileSync(file) : null;
+      state.contentMatches = bytes !== null && bytes.equals(input);
+      state.hashMatches = bytes !== null && sha256(bytes) === digest;
     }
-    assert.equal(files.size, 1);
-    const [file] = files;
-    assert.equal(lstatSync(file).nlink, 1);
-    assert.equal(readFileSync(file, 'utf8'), input);
-    assert.equal(readdirSync(path.dirname(path.dirname(file))).length, 1);
-    if (!fromEmpty) rmSync(file);
+  } catch {
+    state.file = 'observation-failed';
+  }
+  return { state, file };
+}
+
+test('parallel publication of the same bytes returns one complete single-link artifact', async t => {
+  const f = fixture(t);
+  const input = Buffer.from('concurrent publication\n');
+  const digest = sha256(input);
+  for (const condition of ['absent-version', 'existing-empty-version']) {
+    const children = await Promise.all(Array.from({ length: 6 }, (_, index) => observeSaveChild(f, input, index + 1)));
+    const { state, file } = observePublishedFile(f.ledger, input, digest);
+    const replies = children.map(({ report, local }) => ({
+      ...report, fileMatches: local ? local.file === file : null, hashMatches: local ? local.sha256 === digest : null
+    }));
+    const allSaved = replies.every(reply => reply.startedAt && reply.status === 0 && reply.signal === null &&
+      reply.errors.length === 0 && reply.fileMatches && reply.hashMatches);
+    const intact = state.scopes === 1 && state.versions === 1 && state.file === 'regular' &&
+      state.links === 1 && state.contentMatches && state.hashMatches;
+    assert.ok(allSaved && intact, JSON.stringify({ operation: 'save', condition, children: replies, final: state }));
+    if (condition === 'absent-version') rmSync(file);
   }
 });
 

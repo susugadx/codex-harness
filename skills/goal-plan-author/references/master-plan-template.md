@@ -12,7 +12,8 @@ TODO: この計画書で実装したいことを 3-8 行で書く。
 - 対象機能
 - 解決したい問題
 - 影響する利用者、操作、データ
-- Goal で完了とみなす条件
+- 当初の目的と承認済み変更、その根拠を確認できる参照先
+- 各目的を受け持つ工程・成果・確認操作と Goal の完了条件
 
 ## 1. Current State / Implemented Preconditions
 
@@ -229,7 +230,7 @@ Phase 0 の土台の上で、section ごとの仕様に沿って実装する。
 
 最終確認では、今回の変更によって判断が重複した箇所や、責務の混在でテストしにくくなった箇所も確認する。具体的な問題が見つかったら、その箇所に限って挙動を保つ整理を行い、関係するテストを再実行する。
 
-予定した検証が通り、今回の差分に解消すべき問題がなければ完了とする。ユーザーやリポジトリが独立したリファクタリング工程を指定している場合に限り、その対象と完了条件をここに記載する。
+予定した検証の成功と差分上の問題の解消に加え、冒頭の目的と承認済み変更に戻る。各目的を利用入口から対象版の成果・検証根拠に照らし、計画から漏れた必須の成果も許可内で補って再確認する。必須の成果が未達・未確認なら全体を完了にしない。共通ハーネスでは「開発目標全体の進め方」の受入に従う。ユーザーやリポジトリが独立したリファクタリング工程を指定している場合に限り、その対象と完了条件をここに記載する。
 
 ## 15. Implementer Freedom
 
@@ -256,5 +257,5 @@ Goal に渡す短い prompt を書く。
 ```text
 /goal Implement <plan-path> end to end.
 
-Treat that file as the source of truth. Re-read it after resume or context compaction. Preserve all global contracts, non-goals, safety gates, and verification requirements. Follow the user's scope and applicable approval rules for commits, pushes, pull requests and conditional merges. Planning alone does not authorize implementation.
+Treat that file as the source of truth. Before completion, verify each original objective, as amended by approved changes, against actual results and evidence. Re-read it after resume or context compaction. Preserve all global contracts, non-goals, safety gates, and verification requirements. Follow the user's scope and applicable approval rules for commits, pushes, pull requests and conditional merges. Planning alone does not authorize implementation.
 ```

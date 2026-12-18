@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync,writeFileSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { newWork,reserve,settle,updateLedger,finish,retrospective } from '../scripts/lib/work.mjs';
+import { newWork,reserve,settle,updateLedger,finish,retrospective,createLedger,resumeLedger } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 
 test('並列1/2、共有パスの競合・権限・再試行と期限',()=>{
@@ -50,8 +50,8 @@ test('通常仕事は進捗に基づき継続し、再起動や試行名の変�
 });
 test('期限・使用済み枠・失敗を再起動後も保持、作業中のlockで二重起動を防ぐ',t=>{
   const dir=mkdtempSync(path.join(tmpdir(),'harness-ledger-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  updateLedger(dir,()=>newWork('j',{},0));
-  updateLedger(dir,w=>{reserve(w,{agent:'dev',id:'once',role:'worker'},1);return w;});
+  createLedger(dir,'j',{reviewMode:'two-source'},0);
+  resumeLedger(dir,'j',w=>{reserve(w,{agent:'dev',id:'once',role:'worker'},1);return w;});
   assert.throws(()=>updateLedger(dir,w=>{reserve(w,{agent:'dev',id:'once',role:'worker'},2);return w;}));
   writeFileSync(path.join(dir,'parent.lock'),'');
   assert.throws(()=>updateLedger(dir,()=>null));
@@ -66,7 +66,7 @@ test('空の台帳パスでは cwd を使わず、相対パスと既存の台帳
     "import assert from 'node:assert/strict';",
     "import { readdirSync, writeFileSync } from 'node:fs';",
     "import path from 'node:path';",
-    "const { newWork, readLedger, updateLedger } = await import(process.argv[1]);",
+    "const { newWork, readLedger, updateLedger, reserve } = await import(process.argv[1]);",
     "let changed = false;",
     "for (const invalid of ['', undefined, null, 7]) {",
     "  assert.throws(() => updateLedger(invalid, () => { changed = true; return newWork('unexpected'); }), /nonempty ledger directory/);",
@@ -90,8 +90,9 @@ test('空の台帳パスでは cwd を使わず、相対パスと既存の台帳
     "const expected = newWork('relative');",
     "updateLedger(relative, old => { assert.equal(old, null); return expected; });",
     "assert.deepEqual(readLedger(relative), expected);",
-    "updateLedger(path.resolve(relative), old => { assert.deepEqual(old, expected); return newWork('existing'); });",
-    "assert.equal(readLedger(relative).workId, 'existing');"
+    "updateLedger(path.resolve(relative), old => { assert.deepEqual(old, expected);",
+    "  reserve(old, { id: 'again', agent: 'lead', role: 'parent' }); return old; });",
+    "assert.equal(readLedger(relative).attempts[0].id, 'again');"
   ].join('\n');
   execFileSync(process.execPath, ['--input-type=module', '-e', verify, module], { cwd: dir, windowsHide: true });
 });

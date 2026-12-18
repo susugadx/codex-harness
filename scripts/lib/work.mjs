@@ -3,12 +3,12 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { localPath, relativeName, unlinkedPath, worktreeIdentity } from './target.mjs';
-import { checks, writers, involved, contributors, contributorsOnly, currentDependencies, digest, latestTrials,
-  ledgerRecord, taskKey, validId, validStart } from './work-trials.mjs';
+import { checks, writers, involved, currentDependencies, dependenciesReady, digest, latestTrials,
+  ledgerRecord, taskKey, terminalTrialState, validId, validStart, validTrialKind, validTrialRole } from './work-trials.mjs';
 import { activeEdit, bindEdit, editHistory, collectChanges, verifyEditTarget } from './edit-evidence.mjs';
 import { assessEvidence } from './review-checks.mjs';
 
-export { validId };
+export { ledgerRoles, validId } from './work-trials.mjs';
 // 所有権は Git の綴りに限定し、並行時の衝突は従来どおり大小を問わず止める。
 function collides(left, right) {
   const a = left.toLowerCase(), b = right.toLowerCase();
@@ -45,13 +45,6 @@ export function reviewModeOf(work) {
 export function sameReviewMode(left, right) {
   return ledgerRecord(left) && ledgerRecord(right) &&
     reviewModeOf(left) !== null && reviewModeOf(right) !== null && storedMode(left) === storedMode(right);
-}
-
-// 呼び出し側が一覧を変更しても台帳の予約・検査条件には影響させない。
-export function ledgerRoles(mode) {
-  if (mode === 'two-source') return [...contributors];
-  if (mode === 'four-source') return [...contributors, ...checks];
-  throw new Error('invalid review mode');
 }
 
 export function newWork(workId, options = {}, now = Date.now()) {
@@ -95,6 +88,7 @@ function inputTarget(attempts, dependsOn) {
       if (inherited && inherited !== a.targetId) return null;
       inherited = a.targetId;
     }
+    if (!Array.isArray(a.dependsOn)) return null;
     for (const dep of a.dependsOn) inputs.add(dep);
   }
   return inherited;
@@ -118,7 +112,7 @@ function missingChecks(attempts, budget, latest, target) {
       if (!roles.includes(a.role)) continue;
       const input = writers.includes(a.role) ? inputTarget(attempts, a.dependsOn) : a.targetId;
       const same = input === undefined || input === target;
-      if (same && (ready.has(a.id) || (a.state === 'running' && a.dependsOn.every(id => ready.has(id))))) continue;
+      if (same && (ready.has(a.id) || (a.state === 'running' && dependenciesReady(a.dependsOn, ready)))) continue;
       needed++;
       if (same && ['failed','stopped'].includes(a.state)) retryable++;
     }
@@ -162,14 +156,16 @@ export function reserve(work, {
   const { attempts, budget, deadline } = work;
   if (checkout === undefined && !(work.editBase && writes?.length)) checkout = 'shared';
   const mode = reviewModeOf(work);
-  const validRole = mode && ledgerRoles(mode).includes(role);
-  if (!mode || (mode === 'two-source' && (!validRole || !contributorsOnly(attempts))))
-    throw new Error('invalid role for review mode');
+  const validRole = validTrialRole(mode, role);
+  if (!mode || (mode === 'two-source' && !validRole)) throw new Error('invalid role for review mode');
+  for (const attempt of attempts) {
+    if (!validTrialRole(mode, attempt?.role)) throw new Error('invalid role in saved trials for review mode');
+  }
   if (mode === 'two-source' && !validStart(mode, work.start)) throw new Error('invalid start');
   if (!Number.isSafeInteger(now) || now < work.start || (deadline !== null && now >= deadline)) throw new Error('deadline reached');
   if (!validId(id) || attempts.some(a => a.id === id)) throw new Error('attempt already used or invalid');
   if (!validId(agent) || !validId(task) || !validId(checkout) ||
-      !validRole || !['initial','fix','infra-retry'].includes(kind))
+      !validRole || !validTrialKind(kind))
     throw new Error('unknown role or attempt');
   if (!Array.isArray(writes) || (!writers.includes(role) && writes.length)) throw new Error('read-only role');
   if (checks.includes(role) && !digest(targetId)) throw new Error('review target required');
@@ -301,7 +297,7 @@ export function settle(work, id, state, now = Date.now()) {
 }
 
 function settleAttempt(a, deadline, state, now) {
-  if (!a || a.state !== 'running' || !['completed','failed','stopped'].includes(state) ||
+  if (!a || a.state !== 'running' || !terminalTrialState(state) ||
       !Number.isSafeInteger(now) || now < a.started) throw new Error('unknown or settled attempt');
   a.state = deadline !== null && now > deadline ? 'stopped' : state;
   a.ended = now;

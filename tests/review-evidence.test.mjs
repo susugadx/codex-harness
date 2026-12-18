@@ -56,6 +56,34 @@ function confirm(record, reviewer, original) {
   }
 }
 
+test('QA の回答を原文の順序と原因で正式な処置につなぐ', () => {
+  const input = fixture();
+  const [qa] = input.roles;
+  const originalFinding = {
+    severity: 'minor', location: 'src/import', condition: '終了済み画面を再読込する',
+    cause: '一覧の表示条件が詳細画面と異なる'
+  };
+  qa.count = 1;
+  qa.findings = [originalFinding];
+  const pending = finish(input);
+  const [finding] = pending.findingSummary.unresolved;
+  assert.deepEqual(finding, {
+    ...originalFinding, source: 'harness-qa', workId: input.work.workId,
+    attemptId: qa.attemptId, targetId: input.targetId, rawRef: qa.rawRef, number: 1
+  });
+  assert.equal(pending.status, blocked);
+  input.findingDispositions = [decision(finding, 'defer')];
+  assert.equal(finish(input).findingSummary.outcome, 'justified');
+
+  const { cause, ...partial } = originalFinding;
+  for (const fields of [{ findings: [partial] }, { count: 0 }, { incomplete: true }, { rawRef: undefined }]) {
+    const roles = [{ ...qa, ...fields }, input.roles[1]];
+    const { status, findingSummary } = finish({ ...input, roles });
+    assert.equal(status, blocked);
+    assert.equal(findingSummary.bySource['harness-qa'], null);
+  }
+});
+
 test('最新の4検査がゼロ件でも、処置一覧は明示する', () => {
   const input = fixture();
   const result = finish(input);

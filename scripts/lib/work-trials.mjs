@@ -2,7 +2,24 @@
 export const checks = Object.freeze(['harness-qa', 'harness-reviewer']);
 export const writers = Object.freeze(['parent', 'worker']);
 export const contributors = Object.freeze([...writers, 'explorer']);
-export const contributorsOnly = attempts => attempts.every(a => contributors.includes(a.role));
+const reviewRoles = Object.freeze([...contributors, ...checks]);
+
+function rolesFor(mode) {
+  if (mode === 'two-source') return contributors;
+  if (mode === 'four-source') return reviewRoles;
+  return null;
+}
+
+export function ledgerRoles(mode) {
+  const roles = rolesFor(mode);
+  if (!roles) throw new Error('invalid review mode');
+  return [...roles];
+}
+
+export const validTrialRole = (mode, role) => rolesFor(mode)?.includes(role) === true;
+export const validTrialKind = value => ['initial', 'fix', 'infra-retry'].includes(value);
+export const terminalTrialState = value => ['completed', 'failed', 'stopped'].includes(value);
+export const validTrialState = value => value === 'running' || terminalTrialState(value);
 export const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
 export const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export const ledgerRecord = work => work !== null && typeof work === 'object' && !Array.isArray(work);
@@ -30,6 +47,13 @@ export function latestTrials(attempts) {
   return latest;
 }
 
+// 保存された依存の欠落と空配列を区別し、配列の空きも未確認とする。
+export function dependenciesReady(dependencies, ready) {
+  if (!Array.isArray(dependencies)) return false;
+  for (const id of dependencies) if (!ready.has(id)) return false;
+  return true;
+}
+
 // 予約順に辿る。最新の完了済み試行でも、その入力が更新されていれば無効。
 export function currentDependencies(attempts, latest, target) {
   const ready = new Set();
@@ -37,7 +61,7 @@ export function currentDependencies(attempts, latest, target) {
     // 別対象の検査を依存元から外し、それを経由する試行も有効にしない。
     if (target && checks.includes(a.role) && a.targetId !== target) continue;
     if (latest.get(taskKey(a.role, a.task)) === a && a.state === 'completed' &&
-        a.dependsOn.every(id => ready.has(id))) ready.add(a.id);
+        dependenciesReady(a.dependsOn, ready)) ready.add(a.id);
   }
   return ready;
 }

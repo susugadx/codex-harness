@@ -155,6 +155,55 @@ export function worktreeIdentity(directory) {
   return { root: locations[0], id: sha256(JSON.stringify(storage)) };
 }
 
+// 作業ツリーとの比較は子の Git や clean/process を呼び得る。親の index と設定だけで先に止める。
+function checkWorktreeComparison(run) {
+  const index = entries(run(['ls-files', '--stage', '-z']));
+  if (index.some(entry => entry.startsWith('160000 '))) throw new Error('unsupported Git submodule');
+  const filters = new Set();
+  for (const key of entries(run(['config', '--includes', '--name-only', '--null', '--list']))) {
+    const match = /^filter\.(.+)\.(clean|process)$/s.exec(key);
+    if (match) filters.add(match[1]);
+  }
+  if (!filters.size) return;
+  const names = run(['ls-files', '--cached', '-z']);
+  const rows = run(['check-attr', '--stdin', '-z', 'filter'], names).split('\0');
+  for (let i = 2; i < rows.length; i += 3) {
+    if (filters.has(rows[i])) throw new Error('external Git filter requires review');
+  }
+}
+
+// 当初基準からの累積差分と HEAD からの未コミット差分を区別する。
+export function editSnapshot(root, base) {
+  if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)) throw new Error('invalid edit base');
+  const run = (args, input) => git(root, args, { localOnly: true, input });
+  run(['merge-base', '--is-ancestor', base, 'HEAD']);
+  checkWorktreeComparison(run);
+  const flags = ['--ignore-submodules=none', '--no-ext-diff', '--no-textconv', '--no-renames', '-z'];
+  if (run(['diff', ...flags, '--name-only', '--']) ||
+      run(['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z']))
+    throw new Error('unstaged or untracked edits');
+  const diff = ref => entries(run(['diff', '--cached', ...flags, '--raw', '--no-abbrev', ref, '--']));
+  return { cumulative: indexChanges(root, diff(base), false), staged: indexChanges(root, diff('HEAD'), true) };
+}
+
+function indexChanges(root, rows, staged) {
+  const changes = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    const name = relativeName(rows[i + 1]);
+    const fields = /^:(?:100644|100755|000000) (100644|100755|000000) [a-f0-9]+ ([a-f0-9]+) [AMD]$/.exec(rows[i]);
+    if (!fields) throw new Error('unsupported edit');
+    // 大小だけの改名では旧名でも新しい実体を開ける。削除側は index の旧名で判定する。
+    const deleted = fields[1] === '000000';
+    const file = deleted ? null : checkedFile(root, name);
+    if (!deleted && !file) throw new Error('missing edit');
+    // HEAD 側は削除元を含む旧新の mode と blob も照合する。
+    const bytes = file ? sha256(readFileSync(file)) : null;
+    const hash = sha256(JSON.stringify([rows[i], bytes]));
+    changes.push([name, deleted && !staged ? null : hash]);
+  }
+  return changes;
+}
+
 // Index and raw worktree bytes have separate identities. A rename includes the old and new names.
 export function targetIdentity(directory, scope) {
   const root = worktreeRoot(directory);

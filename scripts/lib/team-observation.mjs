@@ -448,12 +448,12 @@ function periodAcceptance(work, period) {
 }
 
 export function observeTeam(input) {
-  const { schemaVersion, scopeId, period, records, inventoryComplete = false } = input ?? {};
+  const { schemaVersion, scopeId, period, records } = input ?? {};
   if (schemaVersion !== 1 || !digest(scopeId) || !timestamp(period?.start) || !timestamp(period?.end) ||
       period.start >= period.end || !Array.isArray(records)) {
     throw new Error('invalid observation input');
   }
-  validateInventory(inventoryComplete, input.comparison);
+  validateInventory(input.inventoryComplete, input.comparison);
   const byWork = new Map();
   for (const record of records) {
     const work = normalizeRecord(record);
@@ -462,6 +462,7 @@ export function observeTeam(input) {
     byWork.set(work.key, work);
   }
   const works = [...byWork.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  const { inventoryComplete: declared = false, comparison: plan } = input;
   const cutoffByRun = works.flatMap(work => work.runs.map(() => work.acceptedAt));
   const usage = measureTeamUsage(works.flatMap(work => work.runs), period, cutoffByRun);
   const measured = ({ originIds, ...row }) => ({
@@ -526,7 +527,7 @@ export function observeTeam(input) {
     }));
     const acceptedUsage = usageTotals(acceptedRuns, acceptedRows, work.complete && targetConfirmed);
     if (!targetConfirmed) acceptedUsage.reasons.push('acceptance-target-unconfirmed');
-    const workInventoryComplete = inventoryComplete || work.complete;
+    const workInventoryComplete = !work.editGap && (declared || work.complete);
     // 受入までの試行には仕事全体の確認が必要。期間の活動には期首の終端も含める。
     const localReview = accepted
       ? localReviewEvidence(work.key, conditionRuns, work.complete)
@@ -561,24 +562,28 @@ export function observeTeam(input) {
     visibleReports.some(r => r.work.reviewMode === 'four-source');
   const periodRoles = ledgerRoles(includeChecks ? 'four-source' : 'two-source');
   const comparisonWorks = workReports.filter(report => report.work.start < period.end && !report.priorAccepted);
-  const classified = (members, key, values, summarize) => Object.fromEntries(values.flatMap(value => {
-    const matching = members.filter(report => (report.work[key] ?? 'unknown') === value);
-    return matching.length ? [[value, summarize(matching)]] : [];
+  // 期間内に見える活動がなくても、以前に開始した仕事は受入後も編集し得る。
+  const complete = reports => declared && !reports.some(({ work }) => work.editGap && work.start < period.end);
+  const inventoryComplete = complete(workReports);
+  const classified = (reports, key, values, summarize) => Object.fromEntries(values.flatMap(value => {
+    const matching = reports.filter(report => (report.work[key] ?? 'unknown') === value);
+    const visible = matching.filter(report => report.periodRelevant);
+    return visible.length ? [[value, summarize(visible, matching)]] : [];
   }));
-  const workload = members => usageTotals(members.flatMap(report => report.windowRuns),
-    members.flatMap(report => report.windowRows), inventoryComplete);
-  const summary = members => ({ works: members.length, periodUsage: workload(members),
+  const workload = (members, confirmed) => usageTotals(members.flatMap(report => report.windowRuns),
+    members.flatMap(report => report.windowRows), confirmed);
+  const summary = (members, matching) => ({ works: members.length, periodUsage: workload(members, complete(matching)),
     acceptedLifetimeTokens: statistics(members.filter(report => report.accepted).map(
       report => report.lifetime.total?.total ?? null)) });
-  const groups = classified(visibleReports, 'category', ['product', 'harness', 'unknown'], members => ({
+  const groups = classified(workReports, 'category', ['product', 'harness', 'unknown'], (members, matching) => ({
     works: members.length, accepted: members.filter(report => report.accepted).length,
     unconfirmedAcceptances: members.filter(report => report.claimedInPeriod && !report.accepted).length,
-    byDifficulty: classified(members, 'difficulty', [...classes, 'unknown'], summary),
-    byOutcome: classified(members, 'outcome', outcomes, summary),
+    byDifficulty: classified(matching, 'difficulty', [...classes, 'unknown'], summary),
+    byOutcome: classified(matching, 'outcome', outcomes, summary),
   }));
   const compared = comparison(comparisonWorks.map(({ work, lifetime, conditionRuns, usageRuns, nonzeroUsageRuns, possibleUsageRuns }) => ({
     ...work, runs: conditionRuns, usageRuns, nonzeroUsageRuns, possibleUsageRuns, lifetime,
-  })), input.comparison, inventoryComplete, matchReferences(workReports));
+  })), plan, declared, matchReferences(workReports));
   const key = hash('team-observation-v1', scopeId, period.start, period.end, input.comparison?.base ?? null,
     input.comparison?.candidate ?? null);
   const candidateEvidence = compared?.quality === 'worsened'
@@ -591,7 +596,7 @@ export function observeTeam(input) {
   }]) : [];
   return {
     schemaVersion: 1, key, scope: hash(scopeId), period: { start: period.start, end: period.end }, groups,
-    usage: workload(workReports),
+    usage: workload(workReports, inventoryComplete),
     stages: stageTotals(workReports.flatMap(report => report.entries), inventoryComplete, periodRoles),
     works: visibleReports.map(report => ({ ...report.view, acceptedLifetimeUsage: report.claimedInPeriod ? report.lifetime : null })),
     trends: operationalTrends(visibleReports, inventoryComplete),

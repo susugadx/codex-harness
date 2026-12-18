@@ -32,6 +32,102 @@ function job(workId, value = 17, began = start + 10) {
   };
 }
 
+test('編集予約の欠測を仕事・期間の網羅申告で補わない。旧入力と無変更の確認を維持', () => {
+  const entry = structuredClone(job('edit'));
+  const direct = () => observeTeam({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete: true,
+    period: { start, end }, records: [directRecord(entry)] });
+  for (const run of [direct, () => observeWorkRecords(batch(entry))]) {
+    delete entry.ledger.editBase;
+    entry.editCoverage = 'missing';
+    const report = run();
+    assert.equal(report.usage.total, null);
+    assert.equal(report.works[0].acceptedLifetimeUsage.total, null);
+    assert.equal(report.trends.inventoryComplete, false);
+    delete entry.editCoverage;
+    assert.equal(run().usage.total.total, 17);
+    entry.ledger.editBase = 'a'.repeat(40);
+    assert.equal(run().usage.total, null);
+    entry.editCoverage = 'complete';
+    assert.equal(run().usage.total.total, 17);
+    entry.editCoverage = 'unchanged';
+    assert.equal(run().usage.total.total, 17);
+  }
+});
+
+test('編集の欠測がある期間でも別の分類の確定量を保ち、前期開始の欠測を同じ分類で見逃さない', () => {
+  const current = job('current', 0);
+  const gap = { ...job('gap', 5), editCoverage: 'missing', category: 'harness' };
+  function totals(other, inventoryComplete) {
+    const jobs = [current, other];
+    const direct = observeTeam({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete,
+      period: { start, end }, records: jobs.map(directRecord) });
+    const report = observeWorkRecords({ ...batch(...jobs), inventoryComplete });
+    assert.deepEqual(report.groups, direct.groups);
+    assert.equal(report.usage.total, null);
+    const { byDifficulty, byOutcome } = report.groups.product;
+    return [byDifficulty.specified, byOutcome.accepted].map(group => group.periodUsage.total?.total ?? null);
+  }
+  assert.deepEqual(totals(gap, true), [0, 0]);
+  assert.deepEqual(totals(gap, false), [null, null]);
+  assert.deepEqual(totals(gap), [null, null]);
+  assert.deepEqual(totals({ ...gap, category: 'product', difficulty: 'bounded' }, true), [0, null]);
+  const prior = { ...job('prior', 5, start - 200), editCoverage: 'missing' };
+  assert.deepEqual(totals(prior, true), [null, null]);
+  assert.deepEqual(totals({ ...prior, category: 'harness' }, true), [0, 0]);
+});
+
+test('期間末以降に開始する仕事の予約欠測だけでは当期の網羅を落とさない', () => {
+  for (const began of [start - 200, start - 10, end - 1, end, end + 1]) {
+    const jobs = [job('current'), { ...job('other', 5, began), editCoverage: 'missing' }];
+    const direct = observeTeam({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete: true,
+      period: { start, end }, records: jobs.map(directRecord) });
+    for (const report of [direct, observeWorkRecords(batch(...jobs))]) {
+      assert.equal(report.trends.inventoryComplete, began >= end);
+      assert.equal(report.usage.total?.total ?? null, began >= end ? 17 : null);
+    }
+  }
+});
+
+test('予約欠測は当人の内訳を保留し、別の旧仕事の期間内訳は全件申告に従う', () => {
+  const known = { ...job('known', 0), inventoryComplete: false };
+  const missing = { ...job('missing', 9), editCoverage: 'missing' };
+  const report = observeWorkRecords(batch(known, missing));
+  assert.equal(report.usage.total, null);
+  assert.equal(report.usage.observed.total, 9);
+  const zero = report.works.find(work => work.usage.observed.total === 0);
+  assert.equal(zero.usage.total.total, 0);
+  assert.equal(zero.acceptedLifetimeUsage.total, null);
+  assert.equal(report.works.find(work => work !== zero).usage.total, null);
+  const partial = observeWorkRecords({ ...batch(known, missing), inventoryComplete: false });
+  assert.ok(partial.works.every(work => work.usage.total === null));
+});
+
+test('確認済みの旧予約は観測用に再投影しても失わない', () => {
+  const entry = job('legacy');
+  entry.editCoverage = 'complete';
+  for (let i = 0; i < 3; i++) {
+    assert.equal(observeWorkRecords(batch(entry)).usage.total.total, 17);
+    entry.ledger = projectLedger(entry.ledger);
+    assert.doesNotMatch(JSON.stringify(entry.ledger), /private-agent|private.file/);
+  }
+  entry.ledger.attempts = [];
+  entry.attempts = [];
+  assert.equal(observeWorkRecords(batch(entry)).usage.total, null);
+});
+
+test('成果物だけの親試行や空台帳で編集予約の網羅を裏付けない', () => {
+  const entry = structuredClone(job('no-edits'));
+  entry.ledger.editBase = 'a'.repeat(40);
+  entry.ledger.attempts[0].writes = [];
+  entry.editCoverage = 'complete';
+  assert.equal(observeWorkRecords(batch(entry)).usage.total, null);
+  entry.ledger.attempts = [];
+  entry.attempts = [];
+  assert.equal(observeWorkRecords(batch(entry)).usage.total, null);
+  entry.editCoverage = 'unchanged';
+  assert.equal(observeWorkRecords(batch(entry)).usage.total.total, 0);
+});
+
 test('selected ledger projection and CLI preserve v1 keys, evidence, and private fields stay local', t => {
   const entry = job('private-job');
   entry.ledger.attempts[0].notes = 'private-note';
@@ -228,7 +324,17 @@ test('strict comparison evidence and candidate key survive projection, unavailab
     const result = observeWorkRecords(input);
     assert.equal(result.candidate?.key ?? null, eligible ? report.candidate.key : null);
     assert.equal(result.usage.total?.total ?? null, periodComplete ? 68 : null);
+    const unrelated = { ...job('other'), editCoverage: 'missing' };
+    const independent = observeWorkRecords({ ...input, jobs: [...jobs, unrelated] });
+    assert.equal(independent.usage.total, null);
+    assert.deepEqual(independent.comparison, result.comparison);
+    assert.deepEqual(independent.candidate, result.candidate);
+    const missingEdit = observeWorkRecords({ ...input, jobs: [{ ...jobs[0], editCoverage: 'missing' }, ...jobs.slice(1)] });
+    assert.equal(missingEdit.candidate, null);
+    assert.equal(missingEdit.comparison.overall.reduction, null);
   }
+  const outside = { ...job('future', 5, end), editCoverage: 'missing' };
+  assert.deepEqual(observeWorkRecords({ ...data, jobs: [...jobs, outside] }).comparison, report.comparison);
   const partial = observeWorkRecords({ ...data, jobs: [...jobs, { project, workId: 'missing', ledger: null }] });
   assert.equal(partial.candidate, null);
   assert.equal(partial.comparison.overall.reduction, null);

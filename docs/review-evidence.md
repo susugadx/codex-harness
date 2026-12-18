@@ -2,7 +2,7 @@
 
 [finish](../scripts/lib/work.mjs) は台帳の `reviewMode` で必須経路を決める。どちらの方式でも必須テスト、依存関係、未回収、`outstanding`、最新 HEAD との対応、必要な CI と全所見の処置を照合する。合格後も本人の受け入れや統合条件の確認が残る。
 
-- `newWork('release', { reviewMode: 'two-source' })` はローカルと Cloud の2経路。新規 GitHub 案件ではこの指定を標準とする。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。[観測](team-observation.md)には親が照合した最新回の保存一組を使う。
+- `createLedger(dir, 'release', { reviewMode: 'two-source', editBase, editRef })` はローカルと Cloud の2経路。新規 GitHub 案件ではこの指定を標準とする。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。[観測](team-observation.md)には親が照合した最新回の保存一組を使う。
 - `four-source` は従来の4経路。案件で4経路が必須なら開始時に `reviewMode: 'four-source'` を指定する。作成時の方式指定省略と、方式が記録されていない旧台帳にはこちらを適用する。QA・独立レビューの全体検査と追加 task、独立性、追補の要件を維持する。未取得や役の欠落を理由に2経路に切り替えない。
 
 同じ仕事の途中で方式を変更しない。`newWork`、`readLedger`、`updateLedger` の戻り値をそのまま利用すると、予約・終了判定で方式の書き換えを検知する。不一致の間は保留し、所見の持ち越しと検査実績の範囲は元の方式で照合する。`updateLedger` は保存時に元台帳と照合し、方式欄の追加・削除も拒否する。別に作った写しや外部入力の来歴はそれだけでは判別できない。親が仕事 ID と元台帳の方式を照合する。旧台帳・過去の原文と処置はそのまま保存し、再開時は当時の方式で照合する。両方式の[正常例と失敗例](../tests/review-mode.test.mjs)を参照。
@@ -12,6 +12,8 @@
 台帳に帰属できる原所見は `carryForward` に残し、その役を検査実績に加えない。試行や対象の ID に形式不備があっても、保全した原所見は再投入で落とさない。試行を取り除いた後も混在した持ち越しだけでは処置できない。親が原文・対象と元の仕事を照合し、正しい仕事に所見を戻して処置と移管先を記録する。帰属や処置の確認が済むまで `outstanding` に残す。
 
 ## 使い方
+
+[編集予約と回収](work.md#編集前の予約と回収)を照合する。`editBase` を固定した台帳では `edits` の欠落や台帳・対象との不一致で保留する。旧入力の再計算では当時の原本を維持する。
 
 検査を始める前に[対象の固定](#コミット前後の照合)と[正規検査の記録](#正規検査の共有と並行実行)、専用レビューの前に[権限判断](../AGENTS.md#ローカルレビューの実行権限)と[取得・照合](#レビューの確認)、PR では[Cloud の設定と結果](#cloud-の徹底モードとレビュー結果)を確認する。
 
@@ -23,6 +25,7 @@
 ```js
 const input = {
   work, targetId, tests, requiredTests, outstanding,
+  ...(work.editBase && { edits }), // 検査時の checkEditTarget の戻り値
   ...(work.reviewMode !== 'two-source' && { roles }), // 4経路では最新の全担当応答を渡す
   reviews: {
     head, mapping: { targetId, head, evidence: commitCheckRef },

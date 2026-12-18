@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { assetPath, inventory } from './helpers/distribution-inventory.mjs';
 import {
-  advisor, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
+  advisor, fixture, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
   stateFile, succeeded, worker,
 } from './helpers/distribution.mjs';
 
 test('production manifest inventories 30 skills, policy, five roles and their provenance', () => {
   const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
+  const { candidates, declared } = inventory(repository, manifest);
+  assert.deepEqual(declared, candidates, 'distribution manifest and managed source files differ');
   assert.equal(manifest.version, '0.5.0');
   for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author', 'issue-driven-development',
     'post-implementation-impact-recovery', 'post-implementation-refactor', 'strict-diff-review',
@@ -43,6 +46,52 @@ test('production manifest inventories 30 skills, policy, five roles and their pr
     assert.match(role, /^description\s*=\s*['"]/m);
     assert.match(role, /^developer_instructions\s*=\s*['"]/m);
   }
+});
+
+test('inventory detects omissions, missing declarations and duplicates while excluding unmanaged files', (t) => {
+  const f = fixture(t);
+  const matches = () => {
+    const { candidates, declared } = inventory(f.source, f.manifest);
+    return JSON.stringify(candidates) === JSON.stringify(declared);
+  };
+  assert.equal(matches(), true);
+  rmSync(path.join(f.source, 'policy/windows/AGENTS.md'));
+  assert.equal(matches(), false, 'a declared policy is missing');
+  put(f.source, 'policy/windows/AGENTS.md', 'fictional policy');
+  put(f.source, 'agents/aux-bot.toml', 'fictional role');
+  assert.equal(matches(), false, 'a distributable role is unregistered');
+  f.manifest.artifacts.push({ sourceRoot: 'agents', files: ['aux-bot.toml'] });
+  assert.equal(matches(), true);
+  assert.equal(assetPath('aux.toml'), false);
+  assert.equal(assetPath('aux-bot.toml'), true);
+  put(f.source, 'skills/invalid_name/SKILL.md', 'not a valid skill ID');
+  assert.equal(matches(), true);
+  put(f.source, 'skills/example-skill/references/new.md', 'new fixture');
+  assert.equal(matches(), false);
+  f.manifest.artifacts[1].files.push('references/new.md');
+  assert.equal(matches(), true);
+  f.manifest.artifacts[1].files[1] = 'missing.md';
+  assert.equal(matches(), false, 'same count cannot hide a replacement');
+  f.manifest.artifacts[1].files[1] = 'references/new.md';
+  rmSync(path.join(f.source, 'skills/example-skill/references/new.md'));
+  assert.equal(matches(), false, 'a declared source is missing');
+  put(f.source, 'skills/example-skill/references/new.md', 'new fixture');
+  f.manifest.artifacts[1].files.push('missing.md');
+  assert.equal(matches(), false);
+  f.manifest.artifacts[1].files.pop();
+  f.manifest.artifacts[1].files.push('SKILL.md');
+  assert.equal(matches(), false);
+  f.manifest.artifacts[1].files.pop();
+  put(f.source, 'skills/example-skill/notes.txt', 'not a distributable format');
+  put(f.source, 'skills/example-skill/references/draft notes.md', 'not a valid asset path');
+  put(f.source, 'skills/example-skill/references/-draft.md', 'not a valid asset path');
+  put(f.source, 'policy/windows/notes.md', 'not the policy entry');
+  put(f.source, 'agents/notes.txt', 'not a role');
+  assert.equal(matches(), true);
+  put(f.source, 'skills/example-skill/references/old.backup', 'distributable backup');
+  assert.equal(matches(), false);
+  f.manifest.artifacts[1].files.push('references/old.backup');
+  assert.equal(matches(), true);
 });
 
 test('full isolated package supports default Plan, Apply, Verify, no-op update and Restore', (t) => {

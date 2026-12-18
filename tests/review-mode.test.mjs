@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ledgerDirectory } from './helpers/ledger-directory.mjs';
 import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
@@ -133,10 +133,10 @@ test('2経路の台帳は予約時も再読込後の終了時も親・実装・�
   assert.equal(finish(evidence(readLedger(dir))).status, ready);
   const add = (work, role) => reserve(work, { id: 'other', role, task: 'other', agent: 'extra', targetId }, 3);
   for (const role of ['harness-qaa', 'harness-qa', 'harness-reviewer', 'local-review', 'cloud-review', null]) {
-    updateLedger(dir, work => {
-      work.attempts[0].role = role;
-      return work;
-    });
+    // 既に破損した台帳を再現する。通常の保存では回収済みの役を変更できない。
+    const damaged = structuredClone(input.work);
+    damaged.attempts[0].role = role;
+    writeFileSync(join(dir, 'work.json'), JSON.stringify(damaged));
     const saved = readLedger(dir);
     const result = finish(evidence(saved));
     assert.equal(result.status, blocked, role);

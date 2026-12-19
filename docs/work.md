@@ -69,6 +69,8 @@ GitHub への記録・更新・転記では、直接委任でも Dot 経由で�
 
 ## 担当の起動と照合
 
+[Gemini・Claude からコードを受け取る](gemini.md)場合は、外部の生成元と実際の編集者を区別する。親は生成の依頼と採否を仕事記録に残し、適用前に自分の編集を予約する。外部の会話 ID を Codex の担当や試行の証拠に使わない。
+
 [担当の選択](../AGENTS.md#サブエージェントのモデル選択)に沿って[役定義](../agents)を使う。委任時は実装を `harness-worker`、通常の調査を `harness-investigator`、[設計相談](#設計顧問への依頼)を `harness-design-advisor`（台帳では実装は worker、調査と相談は explorer）に割り当て、仕事に応じてモデルを選ぶ。Astra に実装を任せる場合も実装役を明示する。役の指示は OS の権限隔離を保証しない。
 
 1. 正式な起動機能で役・`model`・`reasoning_effort` を明示する。履歴の全面継承と上書きを併用できない環境では `fork_turns="none"` を使い、必要な条件を渡す。モデルと強度は各々、起動時指定、`[agents]` の既定、親の順で解決し、役 TOML の指定が優先する。起動時か既定でモデルを選び両方で強度を省略すると選択モデルの既定強度になる。役 TOML でモデルだけを指定しても解決済みの強度は保たれる。管理する5役ではどちらも固定しない。[公式の設定優先順位](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents)

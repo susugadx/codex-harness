@@ -39,7 +39,7 @@ export function implementationCandidate(model, output) {
       result.status !== 'SUCCESS') throw new Error('unconfirmed run');
   for (const { event, step_update: step } of events) {
     if (event !== 'step_update' || step?.conversation_id !== id ||
-        !['user_input', 'agent_response', 'finish'].includes(step.step_type)) throw new Error('unexpected step');
+        !['user_input', 'agent_response', 'checkpoint', 'finish'].includes(step.step_type)) throw new Error('unexpected step');
   }
   const { code, notes } = result.structured_output ?? {};
   if (typeof code !== 'string' || !code.trim() || typeof notes !== 'string') throw new Error('missing implementation');

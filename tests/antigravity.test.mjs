@@ -42,13 +42,19 @@ test('応答から未検証のコードだけを受け取り、指定外の出�
     notes: '未検証', totalTokens: null });
   events[2].result.usage = { total_tokens: 123 };
   assert.equal(collect(events).totalTokens, 123);
+
+  // 応答後に checkpoint が届く場合も、同じ候補を受け取れる。
+  const step = step_type => ({ event: 'step_update', step_update: { conversation_id: 'a', step_type, state: 'DONE' } });
+  const [init, response, result] = events;
+  assert.deepEqual(collect([init, step('user_input'), response, step('checkpoint'), result]), collect(events));
 });
 
 test('モデル・会話・権限の不一致、ツール使用、未完や重複した結果を受け取らない', () => {
   for (const change of [
     e => { e[0].init.model = 'gemini-helium-high'; },
     e => { e[0].init.permission_mode = 'auto'; },
-    e => { e[1].step_update.step_type = 'run_command'; },
+    e => { e[1].step_update.step_type = 'tool'; },
+    e => { e[1].step_update.step_type = 'unknown'; },
     e => { e[1].step_update.conversation_id = 'b'; },
     e => { e[2].result.conversation_id = 'b'; },
     e => { e[2].result.status = 'ERROR'; },

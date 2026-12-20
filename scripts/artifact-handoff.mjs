@@ -97,7 +97,15 @@ function saveFile(file, data) {
     try { rmdirSync(destination); }
     catch (error) {
       if (['ENOTEMPTY', 'EEXIST'].includes(error.code)) return;
-      if (error.code !== 'ENOENT') throw error;
+      // Windows can report EPERM when a concurrent saver removes the empty version.
+      // Keep genuine removal failures and let the caller validate any published file.
+      if (win && error.code === 'EPERM') {
+        const remaining = lstatSync(destination, { throwIfNoEntry: false });
+        if (remaining) {
+          if (remaining.isDirectory() && lstatSync(file, { throwIfNoEntry: false })) return;
+          throw error;
+        }
+      } else if (error.code !== 'ENOENT') throw error;
     }
   }
   const temp = mkdtempSync(path.join(path.dirname(destination), '.save-'));

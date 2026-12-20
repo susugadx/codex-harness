@@ -687,6 +687,53 @@ test('the same specified Windows profile recovers if its missing config is creat
     assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
   });
 
+test('Windows empty-version removal accepts only observed progress after EPERM', {
+  skip: process.platform !== 'win32'
+}, t => {
+  const f = fixture(t);
+  const input = 'concurrent save';
+  const saved = f.save(f.local, { input });
+  assert.equal(saved.status, 0, saved.stdout);
+  const { file } = saved.json.local;
+  const dir = path.dirname(file);
+  const preload = path.join(f.root, 'removal.cjs');
+  writeFileSync(preload, [
+    "const fs = require('node:fs');",
+    "const remove = fs.rmdirSync;",
+    "fs.rmdirSync = target => {",
+    "  if (target !== process.env.VERSION_DIR) return remove(target);",
+    "  const outcome = process.env.OUTCOME;",
+    "  if (outcome === 'removed') remove(target);",
+    "  if (outcome === 'published' || outcome === 'different') {",
+    "    fs.writeFileSync(process.env.VERSION_FILE, outcome === 'published' ? process.env.BODY : 'other');",
+    "  }",
+    "  throw Object.assign(new Error(), { code: 'EPERM' });",
+    "};",
+    "require('node:module').syncBuiltinESMExports();"
+  ].join('\n'));
+  for (const outcome of ['removed', 'published', 'different', 'denied']) {
+    rmSync(file);
+    const result = f.save(f.local, {
+      input, nodeArgs: ['--require', preload],
+      env: { ...process.env, VERSION_DIR: dir, VERSION_FILE: file, BODY: input, OUTCOME: outcome }
+    });
+    if (outcome === 'denied') {
+      assert.equal(result.status, 1);
+      assert.equal(result.json.error, 'artifact_operation_failed');
+      assert.deepEqual(readdirSync(dir), []);
+    } else if (outcome === 'different') {
+      assert.equal(result.status, 1);
+      assert.equal(result.json.error, 'saved_bytes_mismatch');
+      assert.equal(readFileSync(file, 'utf8'), 'other');
+    } else {
+      assert.equal(result.status, 0, result.stdout);
+      assert.deepEqual(result.json.local, saved.json.local);
+      assert.equal(readFileSync(file, 'utf8'), input);
+      assert.equal(lstatSync(file).nlink, 1);
+    }
+  }
+});
+
 test('retry identifies an incomplete version and save recovers an empty directory without removing other entries', t => {
   const f = fixture(t);
   f.configure('okay');

@@ -101,6 +101,17 @@ test('調査の再予約でも失効する検査の残枠が必要、無関係�
   reserve(w,{...source,task:'other',id:'unrelated'});
 });
 
+test('検査対象を変えた障害再試行を拒否し、元の対象に最後の枠を残す',()=>{
+  const w=newWork('retry',{infraRetries:1});
+  const qa={role:'harness-qa',id:'first',agent:'qa',targetId:sha256('original')};
+  reserve(w,qa);
+  settle(w,qa.id,'failed');
+  const retry={...qa,id:'retry',agent:'next',kind:'infra-retry',progress:sha256('recovered')};
+  assert.throws(()=>reserve(w,{...retry,targetId:sha256('other')}),/same target/);
+  assert.equal(w.attempts.length,1);
+  reserve(w,retry);
+});
+
 test('同じ対象の障害再試行は追加担当と必須担当の通常枠を塞がない',()=>{
   for (const state of ['stopped','failed']) {
     const w=newWork('retry',{reviews:2,infraRetries:1});

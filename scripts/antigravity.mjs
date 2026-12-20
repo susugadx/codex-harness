@@ -14,11 +14,18 @@ const schema = {
   required: ['code', 'notes'],
 };
 
+// 相談とコード候補の両方に渡す。端末の個人規約や案件ファイルは読み込まない。
+export const developmentGuidance =
+  '目的と必須条件を優先し、提案と区別する。正常例と反例で判断し、未確認点は明示する。' +
+  '相談は助言のみ。本人の停止は本人の明示再開まで維持し、古い連絡で再開しない。' +
+  '修正の反復、保証の追加、実装・テストの重複や必要な構造改善の見送りでは、' +
+  '期待値を含む関連修正を止め、理由と代案を統括に返す。承認内の設計再開は統括が判断する。';
+
 export function implementationRequest(model, task) {
   if (typeof model !== 'string' || !modelId.test(model) || typeof task !== 'string' || !task.trim())
     throw new Error('invalid request');
-  const content = 'ツール操作・ファイル変更はせず、指定された実装を一つ返してください。' +
-    'code は囲いなしの全コード、notes は前提と未検証点。実装できなければ code は空文字。\n' + task;
+  const content = developmentGuidance + '\nツール操作・ファイル変更はせず、指定された実装候補を一つ返してください。' +
+    'code は囲いなしの全コード、notes は前提と未検証点。停止・再評価時や実装できない場合は code は空文字、理由と代案は notes に書く。\n' + task;
   return {
     args: ['--no-server', '--mode', 'plan', '--model', model, '--settings', JSON.stringify(settings),
       '--print-timeout', '180s', '--json-schema', JSON.stringify(schema),
@@ -27,8 +34,8 @@ export function implementationRequest(model, task) {
   };
 }
 
-// 出力をコード候補として取り出すだけ。本文の妥当性と対象版は親が確認する。
-export function implementationCandidate(model, output) {
+// 通常の候補と停止報告は同じ実行記録で照合する。本文の妥当性と対象版は親が確認する。
+export function implementationResult(model, output) {
   const events = output.trim().split('\n').map(line => JSON.parse(line));
   const first = events.shift();
   const last = events.pop();
@@ -42,16 +49,29 @@ export function implementationCandidate(model, output) {
         !['user_input', 'agent_response', 'checkpoint', 'finish'].includes(step.step_type)) throw new Error('unexpected step');
   }
   const { code, notes } = result.structured_output ?? {};
-  if (typeof code !== 'string' || !code.trim() || typeof notes !== 'string') throw new Error('missing implementation');
+  if (typeof code !== 'string' || typeof notes !== 'string') throw new Error('missing implementation');
   const count = result.usage?.total_tokens;
-  return { model, conversationId: id, code, notes,
+  const info = { model, conversationId: id, notes,
     totalTokens: Number.isSafeInteger(count) && count >= 0 ? count : null };
+  if (code === '' && notes.trim()) return { kind: 'stopped', ...info };
+  if (!code.trim()) throw new Error('missing implementation');
+  return { kind: 'candidate', ...info, code };
+}
+
+// 既存の呼び出しは実装候補だけを受け取る。
+export function implementationCandidate(model, output) {
+  const { kind, ...candidate } = implementationResult(model, output);
+  if (kind !== 'candidate') throw new Error('missing implementation');
+  return candidate;
 }
 
 async function run() {
   const [model, ...extra] = process.argv.slice(2);
+  const reportStop = extra.length === 1 && extra[0] === '--report-stop';
+  const receive = reportStop ? implementationResult : implementationCandidate;
   const local = process.env.LOCALAPPDATA;
-  if (process.platform !== 'win32' || !local || !isAbsolute(local) || extra.length || readdirSync('.').length)
+  if (process.platform !== 'win32' || !local || !isAbsolute(local) ||
+      (extra.length && !reportStop) || readdirSync('.').length)
     throw new Error('invalid environment');
   const chunks = [];
   let size = 0;
@@ -65,7 +85,7 @@ async function run() {
   const child = spawnSync(join(local, 'agy', 'bin', 'agy.exe'), args,
     { input, stdio: 'pipe', windowsHide: true, timeout: 210_000, maxBuffer: 8 * 1024 * 1024 });
   if (child.error || child.status !== 0 || child.stderr.length) throw new Error('unconfirmed CLI execution');
-  process.stdout.write(JSON.stringify(implementationCandidate(model, decode(child.stdout))) + '\n');
+  process.stdout.write(JSON.stringify(receive(model, decode(child.stdout))) + '\n');
 }
 
 if (import.meta.main) {

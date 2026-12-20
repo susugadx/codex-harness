@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { implementationCandidate, implementationRequest } from '../scripts/antigravity.mjs';
+import { developmentGuidance, implementationCandidate, implementationRequest, implementationResult } from '../scripts/antigravity.mjs';
 
 const model = 'gemini-helium-medium';
 
@@ -19,6 +19,7 @@ test('選んだ強度の実装を新規で一度だけ依頼し、依頼本文�
     assert.equal(args.some(arg => arg.includes(task) || ['--continue', '--conversation', '--effort'].includes(arg)), false);
     const request = JSON.parse(input);
     assert.equal(request.event, 'user');
+    assert.ok(developmentGuidance.trim() && request.message.content.startsWith(developmentGuidance + '\n'));
     assert.ok(request.message.content.endsWith(task) && !request.message.content.startsWith('/'));
   }
   for (const choice of ['gemini-4-hydrogen-medium', 'claude-sonnet-5-5-xhigh', '--continue', '', undefined])
@@ -47,6 +48,20 @@ test('応答から未検証のコードだけを受け取り、指定外の出�
   const step = step_type => ({ event: 'step_update', step_update: { conversation_id: 'a', step_type, state: 'DONE' } });
   const [init, response, result] = events;
   assert.deepEqual(collect([init, step('user_input'), response, step('checkpoint'), result]), collect(events));
+});
+
+test('停止報告は明示した経路にだけ返し、コード候補・不正な応答と区別する', () => {
+  const events = sample();
+  const result = () => implementationResult(model, events.map(e => JSON.stringify(e)).join('\n'));
+  assert.deepEqual(result(), { kind: 'candidate', ...collect(events) });
+  const report = events[2].result.structured_output = { code: '', notes: '重複。判定を共通化する案' };
+  assert.throws(() => collect(events));
+  assert.deepEqual(result(), { kind: 'stopped', model, conversationId: 'a', notes: report.notes, totalTokens: null });
+  events[1].step_update.step_type = 'tool';
+  assert.throws(result);
+  events[1].step_update.step_type = 'agent_response';
+  report.notes = ' ';
+  assert.throws(result);
 });
 
 test('モデル・会話・権限の不一致、ツール使用、未完や重複した結果を受け取らない', () => {

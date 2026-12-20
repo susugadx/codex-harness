@@ -20,7 +20,9 @@ test('並列1/2、共有パスの競合・権限・再試行と期限',()=>{
     settle(w,'one','completed',2);
     assert.throws(()=>reserve(w,{agent:'dev',id:'one',role:'worker'},4));
     assert.throws(()=>reserve(w,{agent:'dev',id:'x',role:'harness-qa',writes:['tmp']},4));
-    assert.throws(()=>reserve(w,{agent:'dev',id:'expired',role:'harness-qa'},w.deadline));
+    const check={agent:'qa',id:'check',role:'harness-qa',targetId:sha256('target')};
+    assert.throws(()=>reserve(w,check,w.deadline),/deadline reached/);
+    reserve(w,check,w.deadline-1);
   }
   const w=newWork('j',{fixes:1,reviews:1,infraRetries:1},0);
   for (const [id,role,kind] of [['base','harness-reviewer','initial'],['fix','parent','fix'],['retry','parent','infra-retry']]){

@@ -25,6 +25,19 @@ function evidence(work = newWork('release', { reviewMode: 'two-source' }, 0),
   };
 }
 
+test('必須テストの最新記録が失敗・不正・不完全なら前回の成功で補わない', () => {
+  const input = evidence();
+  const [passed] = input.tests;
+  const missingExit = { ...passed };
+  delete missingExit.exit;
+  assert.equal(finish(input).status, ready);
+  for (const latest of [{ ...passed, exit: 2 }, { ...passed, count: 0.5 }, missingExit]) {
+    const result = finish({ ...input, tests: [passed, latest] });
+    assert.equal(result.status, blocked, JSON.stringify(latest));
+    assert.deepEqual(result.problems, ['最新対象の必須テスト不足']);
+  }
+});
+
 test('必須テスト名の空きは保存前も保存後も完了の証拠にならない', () => {
   const input = evidence();
   assert.equal(finish(input).status, ready);

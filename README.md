@@ -36,6 +36,30 @@ Windows で正式配布後は、新しいチャットで「CSV の空行を除�
 
 [進捗共有の判断](AGENTS.md#github-での進捗共有)と[更新手順](skills/issue-driven-development/SKILL.md#github-の進捗を共有する)を参照する。
 
+### 手元で開発状況を見る
+
+親が[仕事記録](templates/work-item.md)と[検査原本](docs/review-evidence.md)を照合し、[表示を許可された要約](SECURITY.md#開発状況の表示)だけを手入力する。Windows の PowerShell 7.4 以降と Node.js 26 での架空例。生成に成功したときだけ新しいファイルに保存する。表示されたパスを Orca の標準プレビューで開く。
+
+```powershell
+& {
+    $previousOutput = [Console]::OutputEncoding
+    try {
+        $OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = $OutputEncoding
+        $html = '{"title":"帳票の改善","updatedAt":"12月1日 10時 JST","items":[{"id":"A","title":"印刷","owner":"担当A","stage":"担当終了","next":"統括が検査結果を照合","revision":"第2版・試行3","source":"検査記録3","review":"初回に余白を指摘、再検査中","decision":"顧問の提案を統括が採用し、見切れを修正","usage":"再検査分は未取得"}]}' | node scripts/render-dashboard.mjs
+        if ($LASTEXITCODE -eq 0 -and $html) {
+            $path = Join-Path $env:LOCALAPPDATA "dashboard-$(New-Guid).html"
+            Set-Content -LiteralPath $path -Value $html -Encoding utf8NoBOM -ErrorAction Stop
+            $path
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousOutput
+    }
+}
+```
+
+更新のたびに親が時点と各対象の最新の版・試行を選び直す。停止理由は `stage`、判断者と次の操作は `next` に書く。旧版の結果は `review` に版を添えて残し、`acceptance` には[統括の明示した受入記録](docs/work.md#指示と実行の照合)だけを書く。例の末尾3項目と `acceptance` は省略可。省略・空欄は未確認と表示する。項目をまたぐ推測や集計、台帳の更新はしない。
+
 ### 別チャットへの委任と統括
 
 [本人の明示が必要な委任](AGENTS.md#適用範囲)と[統括・受入の手順](docs/work.md#別チャットへの委任と統括)

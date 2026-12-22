@@ -7,6 +7,7 @@ import { checks, writers, involved, currentDependencies, dependenciesReady, dige
   ledgerRecord, taskKey, terminalTrialState, validId, validStart, validTrialKind, validTrialRole } from './work-trials.mjs';
 import { activeEdit, bindEdit, editHistory, collectChanges, verifyEditTarget } from './edit-evidence.mjs';
 import { assessEvidence } from './review-checks.mjs';
+import { checkLedgerGrowth } from './space-book.mjs';
 
 export { ledgerRoles, validId } from './work-trials.mjs';
 // 所有権は Git の綴りに限定し、並行時の衝突は従来どおり大小を問わず止める。
@@ -388,6 +389,7 @@ function writeLedger(directory, change, editing) {
     if (previous) checkContinuation(readLedger(directory), saved, editing);
     else if (saved.editBase && saved.attempts.length) throw new Error('create edit ledger before reservation');
     bindMode(updated);
+    if (previous) checkLedgerGrowth(directory, serialized);
     writeFileSync(next, serialized,{flag:'wx',flush:true,mode:0o600});
     renameSync(next,file);
     return updated;

@@ -271,7 +271,8 @@ test('正本の設計再評価を表示に反映してから、旧試行を引�
 
 test('仕事台帳の実読取は8 MiB以内で一度だけ。途中の増大も検出する', t => {
   const f = setup(t);
-  const path = join(f.dir, 'work.json');
+  // Windows の一時ディレクトリは短い名前や別の大文字小文字で渡されることがある。
+  const path = join(fs.realpathSync.native(f.dir), 'work.json');
   const data = readFileSync(path);
   const limit = 8 * 1024 ** 2;
   const padded = Buffer.alloc(limit, ' ');
@@ -300,6 +301,7 @@ test('仕事台帳の実読取は8 MiB以内で一度だけ。途中の増大も
   syncBuiltinESMExports();
   try {
     assert.throws(() => f.run('show'));
+    assert.equal(grow, false);
     assert.equal(bytes, data.length);
     bytes = 0;
     assert.ok(f.change('claim', f.init, decision).claimed);

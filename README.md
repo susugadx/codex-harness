@@ -14,6 +14,7 @@ Windows で正式配布後は、新しいチャットで「CSV の空行を除�
 
 | 目的 | 判断と手順の所在 |
 | --- | --- |
+| Codex・Orca で同じディスクを使う | [空き容量の測定、並行予約、終了と整理](docs/space.md)。[共通コマンド](scripts/space.mjs)を呼ぶ処理に適用する |
 | 作業の許可、停止・再開、必須検査、所見の採否と統合 | [共通規約](AGENTS.md)。安全条件は [SECURITY.md](SECURITY.md)、案件固有の制約は各案件の規約 |
 | 担当の選択、起動と引き継ぎ | [モデル選択](AGENTS.md#サブエージェントのモデル選択)と[委任・台帳の操作](docs/work.md)。担当自身の責務は [agents](agents)、作業別の手順は [Skills](skills) |
 | 専用レビューを起動する | [実行権限](AGENTS.md#ローカルレビューの実行権限)を先に確認し、[取得と照合](docs/review-evidence.md#レビューの確認)へ。担当に届ける禁止文はルートと[案件の雛形](templates/project/AGENTS.md)にも置く |

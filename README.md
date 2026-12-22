@@ -76,6 +76,7 @@ node scripts/orca-dashboard.mjs $cli $runId $ledgerDir --live
 台帳には検査結果が入らない。レビューも出す場合は、親が台帳と同じディレクトリに次の2ファイルを UTF-8 JSON で保存する。検査の前に新しい回を指定し、同じ版でも受入条件や検査回が変わったら回を進める。入力を一部取得できなくても成功で補わない。
 
 - `dashboard-current.json` に `{ reviewRound, targetId, head }`。回は正の整数。HEAD が未確定なら `head` は `null`。本人停止・設計再評価・承認待ちの間はそれぞれ `hold` を `user`、`design`、`approval` とし、再開判断まで維持する。
+  [再開の照合](docs/resume.md)で追跡中の仕事は、先に共通コマンドの `hold` で保留を記録し、その結果を表示に反映する。解除も設計再評価は `assess`、本人指示は `instruct` で記録してから表示に反映する。
 - `dashboard-review.json` に `{ reviewRound, input }`。`input` は今回の [finish 入力](docs/review-evidence.md#使い方) をそのまま使う。台帳・対象・検査回・HEAD と照合し、結果を再計算する。記録なしや不一致は未確認。既存の手動表示も使える。
 
 Run のタスクと共通台帳の試行は別々に表示する。名前から同一担当と推測せず、割当終了後に古い担当を復元しない。タスクの終了、試行の回収、技術完了、統括の受入は別。表示だけでは再開・統合・配布を許可しない。

@@ -60,6 +60,25 @@ Windows で正式配布後は、新しいチャットで「CSV の空行を除�
 
 更新のたびに親が時点と各対象の最新の版・試行を選び直す。停止理由は `stage`、判断者と次の操作は `next` に書く。旧版の結果は `review` に版を添えて残し、`acceptance` には[統括の明示した受入記録](docs/work.md#指示と実行の照合)だけを書く。例の末尾3項目と `acceptance` は省略可。省略・空欄は未確認と表示する。項目をまたぐ推測や集計、台帳の更新はしない。
 
+### Orca の Run と共通台帳を一緒に表示する
+
+自分が担当を割り当てたローカル Run と、対応する一つの仕事の台帳を選ぶ。親が今回の依頼、Run と仕事・試行の対応を確認してから実行する。表示する識別子と範囲は [安全条件](SECURITY.md#開発状況の表示)を確認する。Orca 1.4.317 と Node.js 26 で確認。Windows の例では信頼できる Orca の実行ファイルをフルパスで渡す。
+
+```powershell
+$cli = Get-Command orca.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+# $runId と $ledgerDir は親が選んだ Run ID と非共有の台帳ディレクトリの絶対パス
+node scripts/orca-dashboard.mjs $cli $runId $ledgerDir --live
+```
+
+表示された新しい HTML を標準プレビューやブラウザーで開く。開始時と、親が台帳か下の2ファイルを保存したときに、指定 Run の `task-list` と台帳を再取得する。担当の報告で親が再開したら、従来どおり試行を回収する。画面は10秒ごとに保存済みのページを再読込する。Orca だけに変化があり保存がなければ次の取得まで反映されない。Ctrl+C で終了。最終ページは時刻付きで残る。`--live` を省けば1回分を標準出力に返し、ファイルを作らない。
+
+台帳には検査結果が入らない。レビューも出す場合は、親が台帳と同じディレクトリに次の2ファイルを UTF-8 JSON で保存する。検査の前に新しい回を指定し、同じ版でも受入条件や検査回が変わったら回を進める。入力を一部取得できなくても成功で補わない。
+
+- `dashboard-current.json` に `{ reviewRound, targetId, head }`。回は正の整数。HEAD が未確定なら `head` は `null`。本人停止・設計再評価・承認待ちの間はそれぞれ `hold` を `user`、`design`、`approval` とし、再開判断まで維持する。
+- `dashboard-review.json` に `{ reviewRound, input }`。`input` は今回の [finish 入力](docs/review-evidence.md#使い方) をそのまま使う。台帳・対象・検査回・HEAD と照合し、結果を再計算する。記録なしや不一致は未確認。既存の手動表示も使える。
+
+Run のタスクと共通台帳の試行は別々に表示する。名前から同一担当と推測せず、割当終了後に古い担当を復元しない。タスクの終了、試行の回収、技術完了、統括の受入は別。表示だけでは再開・統合・配布を許可しない。
+
 ### 別チャットへの委任と統括
 
 [本人の明示が必要な委任](AGENTS.md#適用範囲)と[統括・受入の手順](docs/work.md#別チャットへの委任と統括)

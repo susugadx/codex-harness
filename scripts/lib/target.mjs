@@ -5,6 +5,15 @@ import path from 'node:path';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+// 台帳上の同一性を照合するときだけ、入れ子も含めオブジェクトのキー順を無視する。
+// 配列の順序は保つ。承認・証拠や記録全体のハッシュには適用しない。
+export function sortedJsonHash(data) {
+  return sha256(JSON.stringify(data, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value));
+}
+
 export function relativeName(name) {
   if (typeof name !== 'string' || name.length > 500 || /[\\:\x00-\x1f*?"<>|]/u.test(name) ||
       name.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || p.toLowerCase() === '.git' ||

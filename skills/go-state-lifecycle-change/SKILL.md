@@ -19,7 +19,7 @@ description: Go で registry、cache、ledger、session/runtime state、history�
 ## Stop conditions
 
 - state lifecycle の変更が user-visible behavior、persistence、serialization、config default、provider runtime behavior に波及する場合は中断し、`shared-contract-change` として扱う。
-- 既存テスト失敗が移動や isolated instance 化ではなく、既存バグ・仕様差分に見える場合はこの skill で直さず報告する。
+- 既存の失敗に見えても同じ初期状態と操作で旧版と比べる。実装範囲の回帰は原因から直して再検証し、既存問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
 - global state を残さないと実装できない場合は、理由と代替案を出してから続ける。
 - test isolation のためだけに production interface / wrapper が増えそうな場合は、依存方向と owner を見直す。
 

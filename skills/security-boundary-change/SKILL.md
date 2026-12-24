@@ -28,7 +28,7 @@ description: external input が file / network / process / provider / MCP / envi
 - security boundary の owner が決まらない場合は実装を続けない。
 - allowlist / denylist / validation を caller ごとに重複させる必要が出た場合は boundary design に戻る。
 - URL / path / subprocess / provider request の validation が既存 behavior を変える場合は `shared-contract-change` として扱う。
-- 既存テスト失敗が security validation 由来ではなく既存バグ・仕様差分に見える場合は、この skill で直さず報告する。
+- 既存の失敗に見えても安全に再現できる同じ入力で旧版と比べる。実装範囲の回帰は原因から直して再検証し、既存問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
 - 安全確認できない外部 fetch / file access / process execution を追加しない。
 
 ## 適用するケース

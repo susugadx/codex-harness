@@ -1,19 +1,13 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { fingerprint, smallFile } from './space-book.mjs';
-import { withReservations, withTrial } from './space-store.mjs';
+import { fingerprint, smallFile, type Reservation } from './space-book.mjs';
+import { withReservations, withTrial, type TrialContext } from './space-store.mjs';
 import { sha256, unlinkedPath } from './target.mjs';
 import { finish } from './work.mjs';
 import { digest, ledgerRecord, validId } from './work-trials.mjs';
 
 type Fields = Record<string, unknown>;
-type Reservation = { ledger: string; active: boolean; scratch?: { phase: string } };
-type Context = {
-  work: { attempts: { agent: string }[] };
-  trial: { agent: string; role: string; state: string };
-  ledger: string;
-};
 
 class Hold extends Error {}
 
@@ -51,7 +45,7 @@ function checkResume(dir: string, completed: Fields) {
 
 const isHead = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 
-function checkFinish({ evidence, confirmation }: Fields, { work }: Context) {
+function checkFinish({ evidence, confirmation }: Fields, { work }: TrialContext) {
   const proof = ['merged', 'accepted', 'collected', 'retained', 'unused'];
   fields(confirmation, ['head', ...proof], 'acceptance-required');
   requireCheck(isHead(confirmation.head) && proof.every(name => digest(confirmation[name])), 'acceptance-required');
@@ -65,7 +59,7 @@ function checkFinish({ evidence, confirmation }: Fields, { work }: Context) {
     evidence: fingerprint(evidence), confirmation };
 }
 
-function checkChild(input: Fields, { trial, work }: Context) {
+function checkChild(input: Fields, { trial, work }: TrialContext) {
   const { live, workId, attempt, child, parent } = input;
   const { agent, role, state } = trial;
   requireCheck(role !== 'parent' && state === 'completed' &&
@@ -137,7 +131,7 @@ function unchangedDisplay(directory: string, prepared: Fields) {
 }
 
 function record(directory: string, input: Fields, subject: Subject, prepared: string, result: string,
-  context: Context, reservations: Reservation[]) {
+  context: TrialContext, reservations: Reservation[]) {
   const saved = read(prepared, 16384);
   requireCheck(ledgerRecord(saved) && ledgerRecord(saved.data) && digest(input.receipt) &&
     saved.checksum === input.receipt && fingerprint(saved.data) === input.receipt &&
@@ -155,13 +149,13 @@ function record(directory: string, input: Fields, subject: Subject, prepared: st
     Object.values(delta).every(v => v !== null);
   const report = { operation, after, delta, preserved, stable, verified };
   append(result, { subject, receipt, ...report });
-  return { status: 'recorded', ...report };
+  return { status: 'recorded' as const, ...report };
 }
 
 const keys = ['workId', 'attempt', 'parent', 'child'];
 
 function decide(root: string, directory: string, command: string, input: Fields,
-  rows: Reservation[], context: Context) {
+  rows: Reservation[], context: TrialContext) {
   const { workId, attempt, parent, child } = input;
   requireCheck(validId(workId) && validId(attempt) && thread(parent) && thread(child) && child !== parent,
     'identity-unverified');
@@ -181,14 +175,14 @@ function decide(root: string, directory: string, command: string, input: Fields,
   fields(input, [...keys, 'live', 'confirmation', 'evidence', ...(planning ? [] : ['approval', 'before'])],
     'invalid-input');
   requireCheck(reservations.every(row => !row.active &&
-    row.scratch?.phase !== 'creating' && row.scratch?.phase !== 'deleting'), 'reservation-pending');
+    (!row.scratch || (row.scratch.phase !== 'creating' && row.scratch.phase !== 'deleting'))), 'reservation-pending');
   const childInfo = checkChild(input, context);
   const completed = checkFinish(input, context);
   const display = checkResume(directory, completed);
   const candidate = { subject, ...childInfo, ...completed,
     reservations: fingerprint(reservations), display };
   const plan: string = fingerprint(candidate);
-  if (planning) return { status: 'candidate', subject, plan };
+  if (planning) return { status: 'candidate' as const, subject, plan };
   const { approval } = input;
   fields(approval, ['plan', 'proof'], 'approval-required');
   requireCheck(approval.plan === plan && digest(approval.proof), 'approval-required');
@@ -197,7 +191,7 @@ function decide(root: string, directory: string, command: string, input: Fields,
   requireCheck(checkResume(directory, completed) === display, 'display-changed');
   const receipt = append(prepared, { ...candidate, approval, before });
   requireCheck(checkResume(directory, completed) === display, 'display-changed');
-  return { status: 'prepared', subject, receipt };
+  return { status: 'prepared' as const, subject, receipt };
 }
 
 // 共通予約簿、仕事台帳の順に排他する。通常の予約と再開には記録の有無を持ち込まない。
@@ -207,12 +201,12 @@ export function archiveCommand(root: string | null, directory: string, command: 
     requireCheck(ledgerRecord(input), 'invalid-input');
     const store = unlinkedPath(root, { kind: 'directory' });
     const dir = unlinkedPath(directory, { kind: 'directory' });
-    return withReservations(store, (rows: Reservation[], save: () => string) =>
-      withTrial(dir, input, save, (context: Context) => decide(store, dir, command, input, rows, context)));
+    return withReservations(store, (rows, save) =>
+      withTrial(dir, input, save, context => decide(store, dir, command, input, rows, context)));
   } catch (error) {
     const code = ledgerRecord(error) ? error.code : null;
     const reason = error instanceof Hold ? error.message : code === 'EEXIST' ? 'busy-or-existing' :
       code === 'PENDING_SAVE' ? 'pending-save' : 'unverified';
-    return { status: 'hold', reason };
+    return { status: 'hold' as const, reason };
   }
 }

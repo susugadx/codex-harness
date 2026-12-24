@@ -19,8 +19,8 @@ export function validMemoryPlan(value: unknown): value is number {
 // 測定値のうち数値だけを保存する。欠測はページファイルなし（両方 0）と区別する。
 function reading(value: unknown): HostMemory | null {
   if (!value || typeof value !== 'object') return null;
-  const { availableBytes, committedBytes, commitLimitBytes, pageFileBytes, pageFileUsedBytes } =
-    value as Partial<HostMemory>;
+  const { availableBytes, committedBytes, commitLimitBytes, pageFileBytes, pageFileUsedBytes }:
+    Partial<Record<keyof HostMemory, unknown>> = value;
   if (!bytes(availableBytes) || !bytes(committedBytes) || !bytes(commitLimitBytes) ||
       !bytes(pageFileBytes) || !bytes(pageFileUsedBytes) || pageFileUsedBytes > pageFileBytes ||
       commitLimitBytes === 0 || committedBytes > commitLimitBytes) return null;

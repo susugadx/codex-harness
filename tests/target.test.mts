@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync,mkdtempSync,renameSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { relativeName,targetIdentity } from '../scripts/lib/target.mjs';
 
-function fixture(t) {
+function fixture(t: TestContext) {
   const root=mkdtempSync(path.join(tmpdir(),'harness-target-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const git=(...args)=>execFileSync('git',['-c','core.autocrlf=false','-C',root,...args],{stdio:'pipe'});
+  const git=(...args: string[])=>execFileSync('git',['-c','core.autocrlf=false','-C',root,...args],{stdio:'pipe'});
   git('init','--quiet','--template=');
   mkdirSync(path.join(root,'作業 A'));
-  const put=(name,data)=>writeFileSync(path.join(root,'作業 A',name),data);
+  const put=(name: string,data: string)=>writeFileSync(path.join(root,'作業 A',name),data);
   put('a.txt','alpha');
   return {root,git,put,id:()=>targetIdentity(root,['作業 A']).targetId};
 }
@@ -113,7 +113,7 @@ test('置換参照を持つ案件でも元コミットから対象を識別す�
   const expected=id();
   // 対照だけで置換を有効にする。呼び出し元の環境や他テストの Git 設定は変更しない。
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)));
-  const control=(...args)=>execFileSync('git',['-C',root,'-c','core.useReplaceRefs=true',...args],{env,stdio:'pipe'});
+  const control=(...args: string[])=>execFileSync('git',['-C',root,'-c','core.useReplaceRefs=true',...args],{env,stdio:'pipe'});
   control('replace','HEAD','HEAD^');
   assert.equal(control('show','HEAD:作業 A/a.txt').toString(),'alpha');
   assert.equal(id(),expected);

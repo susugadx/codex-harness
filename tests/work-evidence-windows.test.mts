@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeWorkRecords } from '../scripts/lib/work-observation.mjs';
 import { projectWorkBatch } from '../scripts/lib/work-evidence.mjs';
-import { project, workId, targetId, saved, job, projectWork, batch, token, evidence, source, review } from './helpers/work-evidence-fixture.mjs';
+import { type Turn, type Usage, type Coverage, storedJob, project, workId, targetId, saved, job, projectWork, batch, token, evidence, source, review } from './helpers/work-evidence-fixture.mts';
 
 const responseRows = () => [{ id: sha256('private-response'), at: 20, counts: { input: 20, output: 4 } }];
 
-function openEvents(rows, complete) {
-  const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete, rows };
+function openEvents(rows: ReturnType<typeof responseRows>, complete: boolean) {
+  const usage: Usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete, rows };
   const local = { ...saved, attemptId: 'manual', exit: 0, started: 10, ended: 30 };
   const external = { id: local.attemptId, role: source, state: 'running', targetId, started: 10, usage };
   const original = { ...job, ledger: { ...job.ledger, attempts: [] }, inventoryComplete: true, external: [external] };
@@ -18,7 +18,7 @@ function openEvents(rows, complete) {
 test('unavailable local intervals do not discard other confirmed usage', () => {
   for (const window of [{}, { started: 10 }, { ended: 25 }]) {
     const data = evidence();
-    const local = { ...saved, turn: 'local', ...window };
+    const local: Turn = { ...saved, turn: 'local', ...window };
     data.versions[0].local = local;
     const event = token('local', 'local-response');
     if (window.started) local.responses = { records: [event] };
@@ -30,7 +30,7 @@ test('unavailable local intervals do not discard other confirmed usage', () => {
     const input = projectWorkBatch(complete, [{ job, checked: { ...data, workId, project, verified: true } }]).input;
     assert.equal(observeWorkRecords(input).stages['local-review'].elapsedInPeriodMs, null);
     assert.equal(complete.inventoryComplete, true);
-    assert.equal(observeWorkRecords(batch(projected.job)).usage.observed.total, 24);
+    assert.equal(observeWorkRecords(batch(projected.job)).usage.observed?.total, 24);
     assert.equal(projectWork(data, { ...job, inventoryComplete: true }).job.inventoryComplete, false);
     event.payload.thread_id = 'other';
     assert.throws(() => projectWork(data), /conflicting/);
@@ -39,9 +39,9 @@ test('unavailable local intervals do not discard other confirmed usage', () => {
 
 test('calendar dates cannot overflow into the next observation period', () => {
   const data = evidence();
-  const at = timestamp => {
+  const at = (timestamp: string) => {
     for (const event of data.turnUsage.records) event.timestamp = timestamp;
-    return projectWork(data).job.attempts[0].usage.rows[0].at;
+    return projectWork(data).job.attempts?.[0].usage?.rows?.[0]?.at;
   };
   assert.equal(at('2028-02-29T08:30:00.123+09:00'), Date.parse('2028-02-28T23:30:00.123Z'));
   assert.throws(() => at('2027-02-29T00:00:00Z'), /conflicting/);
@@ -49,7 +49,7 @@ test('calendar dates cannot overflow into the next observation period', () => {
 });
 
 test('open local trials retain existing partial coverage and its exact cutoff', () => {
-  const local = { ...saved, turn: 'local', attemptId: 'manual', started: 10 };
+  const local: Turn = { ...saved, turn: 'local', attemptId: 'manual', started: 10 };
   for (const complete of [true, false]) {
     const usage = { source: 'codex-turn', mode: 'events', scope: 'exclusive', complete, completeThrough: 30,
       rows: [{ id: sha256('x'), at: 20, counts: { input: 10, output: 2 } }] };
@@ -61,7 +61,7 @@ test('open local trials retain existing partial coverage and its exact cutoff', 
     const { input } = projectWorkBatch(params, [{ job: original, checked }]);
     const observed = observeWorkRecords(input);
     assert.deepEqual(observed.usage, observeWorkRecords(params).usage);
-    assert.equal(observed.usage.observed.total, 12);
+    assert.equal(observed.usage.observed?.total, 12);
     assert.equal(observed.usage.total?.total ?? null, complete ? 12 : null);
     assert.equal(observeWorkRecords({ ...input, period: { ...period, end: 32 } }).usage.total, null);
   }
@@ -77,11 +77,11 @@ test('completion alone cannot upgrade legacy open event coverage, even for empty
     const { original, usage, local } = openEvents(rows, true);
     const complete = () => projectWork({ versions: [{ targetId, local }] }, original).job;
     const measure = () => observeWorkRecords({ ...batch(complete()), inventoryComplete: true }).usage;
-    assert.equal(complete().external[0].state, 'completed');
+    assert.equal(complete().external?.[0].state, 'completed');
     assert.equal(measure().total, null);
     assert.equal(usage.complete, true);
     usage.completeThrough = 30;
-    assert.equal(measure().total.total, rows.length * 12);
+    assert.equal(measure().total?.total, rows.length * 12);
   }
 });
 
@@ -94,13 +94,13 @@ test('old open events and fresh verified coverage stay distinct across all three
     { versions: [{ targetId, local }], responses: [{ ...local, ...turnUsage, workId }] },
   ]) {
     const result = projectWork(data, jobWith);
-    assert.equal(observeWorkRecords({ ...batch(result.job), inventoryComplete: true }).usage.total.total, 24);
-    assert.deepEqual(projectWork(data, JSON.parse(JSON.stringify(result.job))), result);
+    assert.equal(observeWorkRecords({ ...batch(result.job), inventoryComplete: true }).usage.total?.total, 24);
+    assert.deepEqual(projectWork(data, storedJob(result.job)), result);
   }
 });
 
 test('known elapsed time is preserved for open local trials even without any usage', () => {
-  const local = { ...saved, attemptId: 'manual' };
+  const local: Turn = { ...saved, attemptId: 'manual' };
   const external = { id: 'manual', role: source, state: 'running', targetId, started: 10, observedThrough: 60 };
   const original = { ...job, inventoryComplete: true, external: [external] };
   const params = { ...batch(original), period: { start: 30, end: 50 }, inventoryComplete: true };
@@ -114,13 +114,13 @@ test('known elapsed time is preserved for open local trials even without any usa
 test('terminal local trials keep their outcome when a matching turn provides usage', () => {
   for (const state of ['completed', 'failed', 'stopped']) {
     const external = { id: 'manual', role: source, state, targetId, started: 10, ended: 30 };
-    const local = { ...saved, attemptId: 'manual' };
+    const local: Turn = { ...saved, attemptId: 'manual' };
     const read = () => projectWork({ versions: [{ targetId, local }], turnUsage: evidence().turnUsage },
       { ...job, external: [external] });
-    assert.equal(read().job.external[0].state, state);
-    assert.equal(observeWorkRecords(batch(read().job)).usage.observed.total, 24);
+    assert.equal(read().job.external?.[0].state, state);
+    assert.equal(observeWorkRecords(batch(read().job)).usage.observed?.total, 24);
     local.state = state;
-    assert.equal(read().job.external[0].state, state);
+    assert.equal(read().job.external?.[0].state, state);
     local.state = state === 'failed' ? 'completed' : 'failed';
     assert.throws(read, /conflicting/);
   }
@@ -130,7 +130,7 @@ test('local end timestamps alone cannot confirm acceptance and nonzero exits rem
   const external = { id: 'manual', role: source, state: 'running', targetId, started: 10 };
   for (const old of [[], [external]]) {
     const original = { ...job, ledger: { ...job.ledger, attempts: [] }, external: old };
-    const local = { ...saved, attemptId: 'manual', started: 10, ended: 30 };
+    const local: Turn = { ...saved, attemptId: 'manual', started: 10, ended: 30 };
     const read = () => projectWork({ versions: [{ targetId, local }], acceptance: evidence().acceptance }, original);
     const report = () => observeWorkRecords(batch(read().job));
     const repeated = projectWork({ versions: [{ targetId, local }, { targetId, local }],
@@ -149,19 +149,19 @@ test('local end timestamps alone cannot confirm acceptance and nonzero exits rem
 });
 
 test('old cumulative intervals still constrain overlapping claims with no elapsed time observation', () => {
-  const counter = (from, to) => ({ source: 'codex-counter', mode: 'cumulative', scope: 'exclusive', complete: true,
+  const counter = (from: number, to: number) => ({ source: 'codex-counter', mode: 'cumulative', scope: 'exclusive', complete: true,
     rows: [{ id: sha256(String(from)), from, to, sameGeneration: true,
       before: { input: 0, output: 0 }, after: { input: 10, output: 2 } }] });
   const external = { id: 'manual', role: source, state: 'running', targetId, started: 10, usage: counter(10, 30) };
   const original = { ...job, external: [external], attempts: [{ id: 'qa', usage: counter(15, 25) }] };
-  const local = { ...saved, attemptId: 'manual', started: 10 };
+  const local: Turn = { ...saved, attemptId: 'manual', started: 10 };
   const read = () => observeWorkRecords(batch(projectWork({ versions: [{ targetId, local }] }, original).job));
   const frames = projectWorkBatch({ inventoryComplete: true, comparison: { inventoryComplete: true } },
     [{ job: { ...original, inventoryComplete: true }, checked: { verified: true, project, workId, versions: [{ targetId, local }] } }]);
   assert.ok(frames.snapshots[0].issues.includes('external-window-unavailable'));
   assert.equal(frames.input.jobs[0].inventoryComplete, false);
   assert.equal(frames.input.inventoryComplete, false);
-  assert.equal(frames.input.comparison.inventoryComplete, false);
+  assert.equal(frames.input.comparison?.inventoryComplete, false);
   assert.ok(read().usage.reasons.includes('overlap'));
   assert.equal(read().usage.observed, null);
   original.attempts[0].usage = counter(40, 50);
@@ -170,10 +170,10 @@ test('old cumulative intervals still constrain overlapping claims with no elapse
 
 test('new full verification supplements identical old rows without merging different sources or cutoffs', () => {
   const { original, usage, local } = openEvents(responseRows(), false);
-  const read = turnUsage => projectWork({ versions: [{ targetId, local }], turnUsage }, original).job;
+  const read = (turnUsage?: Coverage) => projectWork({ versions: [{ targetId, local }], turnUsage }, original).job;
   const turnUsage = evidence().turnUsage;
-  assert.equal(read().external[0].usage.complete, false);
-  assert.equal(observeWorkRecords({ ...batch(read(turnUsage)), inventoryComplete: true }).usage.total.total, 24);
+  assert.equal(read().external?.[0].usage?.complete, false);
+  assert.equal(observeWorkRecords({ ...batch(read(turnUsage)), inventoryComplete: true }).usage.total?.total, 24);
   assert.equal(usage.complete, false);
   for (const change of [{ completeThrough: 30 }, { scope: 'unknown' }, { records: [token(saved.turn, 'changed')] }])
     assert.throws(() => read({ ...turnUsage, ...change }), /conflicting/);
@@ -184,28 +184,28 @@ test('a new partial copy does not conflict with missing coverage in the old open
   const data = { versions: [{ targetId, local }], turnUsage: { ...evidence().turnUsage, complete: false } };
   const projected = projectWork(data, original);
   const report = observeWorkRecords({ ...batch(projected.job), inventoryComplete: true });
-  assert.equal(report.usage.observed.total, 24);
+  assert.equal(report.usage.observed?.total, 24);
   assert.equal(report.usage.total, null);
-  assert.equal(report.usage.byModel[saved.model].observed.total, 24);
+  assert.equal(report.usage.byModel[saved.model].observed?.total, 24);
   assert.deepEqual(projectWork(data, projected.job), projected);
   assert.equal(usage.complete, true);
 });
 
 test('a successful process with incomplete review keeps the usage and the inspection diagnostic', () => {
-  const local = { ...saved, started: 10, ended: 30, exit: 0, readOk: true, complete: false };
+  const local: Turn = { ...saved, started: 10, ended: 30, exit: 0, readOk: true, complete: false };
   const result = projectWork({ versions: [{ targetId, local }], turnUsage: evidence().turnUsage });
   assert.ok(result.snapshot.issues.includes('inspection-incomplete'));
-  assert.equal(observeWorkRecords(batch(result.job)).usage.observed.total, 24);
+  assert.equal(observeWorkRecords(batch(result.job)).usage.observed?.total, 24);
 });
 
 test('a known end still bounds local usage if the terminal outcome was not collected', () => {
-  const local = { ...saved, attemptId: 'manual', started: 10, ended: 30 };
+  const local: Turn = { ...saved, attemptId: 'manual', started: 10, ended: 30 };
   const old = { id: 'manual', role: source, state: 'running', targetId, started: 10, observedThrough: 20 };
-  const read = usage => projectWork({ versions: [{ targetId, local }] }, { ...job, external: [{ ...old, usage }] });
-  const counter = to => ({ mode: 'cumulative', source: 'codex-counter', scope: 'exclusive', complete: true,
+  const read = (usage: Usage) => projectWork({ versions: [{ targetId, local }] }, { ...job, external: [{ ...old, usage }] });
+  const counter = (to: number) => ({ mode: 'cumulative', source: 'codex-counter', scope: 'exclusive', complete: true,
     rows: [{ id: sha256('meter'), from: 10, to, sameGeneration: true,
       before: { input: 0, output: 0 }, after: { input: 10, output: 2 } }] });
-  const events = at => ({ mode: 'events', source: 'codex-turn', scope: 'exclusive', complete: false,
+  const events = (at: number) => ({ mode: 'events', source: 'codex-turn', scope: 'exclusive', complete: false,
     rows: [{ id: sha256('response'), at, counts: { input: 10, output: 2 } }] });
   for (const usage of [counter(35), events(30), events(35)]) assert.throws(() => read(usage), /conflicting/);
   for (const usage of [counter(30), events(29)])
@@ -213,10 +213,10 @@ test('a known end still bounds local usage if the terminal outcome was not colle
 });
 
 test('partial cumulative readings retain absent endpoints and respect every known boundary', () => {
-  const local = { ...saved, attemptId: 'manual', ended: 30 };
-  const usage = { mode: 'cumulative', source: 'codex-counter', scope: 'exclusive', complete: false };
+  const local: Turn = { ...saved, attemptId: 'manual', ended: 30 };
+  const usage: Usage = { mode: 'cumulative', source: 'codex-counter', scope: 'exclusive', complete: false };
   const external = [{ id: 'manual', role: source, state: 'running', targetId, started: 10, usage }];
-  const read = row => {
+  const read = (row: NonNullable<Usage['rows']>[number]) => {
     usage.rows = [row];
     return observeWorkRecords(batch(projectWork({ versions: [{ targetId, local }] }, { ...job, external }).job));
   };
@@ -230,8 +230,8 @@ test('partial cumulative readings retain absent endpoints and respect every know
 });
 
 test('a single known local boundary distinguishes contradictions from incomplete windows', () => {
-  for (const [window, at] of [[{ started: 15 }, 14], [{ ended: 25 }, 26]]) {
-    const local = { ...saved, ...window };
+  for (const [window, at] of [[{ started: 15 }, 14], [{ ended: 25 }, 26]] as const) {
+    const local: Turn = { ...saved, ...window };
     const row = token();
     const read = () => projectWork({ versions: [{ targetId, local }], turnUsage: { records: [row] } });
     assert.ok(read().snapshot.issues.includes('external-window-unavailable'));
@@ -242,20 +242,27 @@ test('a single known local boundary distinguishes contradictions from incomplete
 
 test('a known outcome without an end preserves the observed running interval but holds coverage', () => {
   const external = [{ id: 'before', targetId, role: source, state: 'running', started: 10, observedThrough: 25 }];
-  const local = { ...saved, attemptId: 'before' };
+  const local: Turn = { ...saved, attemptId: 'before' };
   const checked = { verified: true, project, workId, versions: [{ targetId, local }] };
-  const read = () => projectWorkBatch({ ...batch(job), inventoryComplete: true },
-    [{ job: { ...job, external, inventoryComplete: true }, checked }]);
-  assert.equal(read().input.inventoryComplete, true);
+  const header = { ...batch(job), inventoryComplete: true, jobs: [{ ...job, workId: 'prior' }] } as const;
+  const read = () => projectWorkBatch(header, [{ job: { ...job, external, inventoryComplete: true }, checked }]);
+  const complete = read().input;
+  assert.equal(complete.inventoryComplete, true);
+  assert.equal(complete.jobs[0].workId, workId);
   checked.versions[0].local = { ...local, ended: 30 };
-  assert.equal(read().input.inventoryComplete, false);
+  const missing = read().input;
+  assert.equal(missing.inventoryComplete, false satisfies typeof missing.inventoryComplete);
+  assert.equal(missing.jobs[0].workId, workId satisfies typeof missing.jobs[number]['workId']);
+  assert.equal(header.inventoryComplete, true);
+  assert.equal(header.jobs[0].workId, 'prior');
   assert.ok(read().snapshots[0].issues.includes('external-outcome-unavailable'));
   for (const end of [{ exit: 1 }, { exit: 0 }, { state: 'stopped' }]) {
     checked.versions[0].local = { ...local, ...end };
     const { input, snapshots: [snapshot] } = read();
     assert.equal(input.inventoryComplete, false);
     assert.equal(input.jobs[0].inventoryComplete, false);
-    assert.equal(input.jobs[0].external[0].observedThrough, 25);
+    assert.equal(input.jobs[0].external?.[0].observedThrough, 25);
+    assert.ok('turns' in snapshot);
     assert.equal(snapshot.turns[0].outcomeWithoutWindow, end.state ?? (end.exit ? 'failed' : 'completed'));
     assert.ok(snapshot.issues.includes('external-window-unavailable'));
     assert.equal(observeWorkRecords(input).stages[source].elapsedInPeriodMs, null);
@@ -265,7 +272,7 @@ test('a known outcome without an end preserves the observed running interval but
 });
 
 test('missing local outcome and missing start are reported independently', () => {
-  const local = { ...saved, ended: 30 };
+  const local: Turn = { ...saved, ended: 30 };
   const read = () => projectWork({ versions: [{ targetId, local }] }).snapshot;
   assert.ok(read().issues.includes('external-outcome-unavailable'));
   assert.ok(read().issues.includes('external-window-unavailable'));

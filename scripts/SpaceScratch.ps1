@@ -6,7 +6,33 @@ if ($Operation -eq 'Measure') {
     if ($record.drive -cnotmatch '^[A-Z]$') { throw 'drive' }
     $drive = [IO.DriveInfo]::new($record.drive + ':\')
     if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'drive' }
-    [Console]::WriteLine($drive.AvailableFreeSpace)
+    if ($record.memory -ne $true) {
+        [Console]::WriteLine($drive.AvailableFreeSpace)
+        exit 0
+    }
+    $memory = $null
+    try {
+        Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets', 'CimCmdlets.psd1'))
+        $allocated = 0L
+        $used = 0L
+        $files = CimCmdlets\Get-CimInstance -ClassName Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage
+        foreach ($file in $files) {
+            if ($null -eq $file.AllocatedBaseSize -or $null -eq $file.CurrentUsage -or
+                $file.CurrentUsage -gt $file.AllocatedBaseSize) { throw 'pagefile' }
+            $allocated += [long]$file.AllocatedBaseSize * 1MB
+            $used += [long]$file.CurrentUsage * 1MB
+        }
+        $counter = @(CimCmdlets\Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Memory -Property AvailableBytes,CommittedBytes,CommitLimit)
+        if ($counter.Count -ne 1) { throw 'memory' }
+        $memory = @{
+            availableBytes = $counter[0].AvailableBytes
+            committedBytes = $counter[0].CommittedBytes
+            commitLimitBytes = $counter[0].CommitLimit
+            pageFileBytes = $allocated
+            pageFileUsedBytes = $used
+        }
+    } catch { $memory = $null }
+    [Console]::WriteLine((@{ freeBytes = $drive.AvailableFreeSpace; memory = $memory } | ConvertTo-Json -Compress))
     exit 0
 }
 

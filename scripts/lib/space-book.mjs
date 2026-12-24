@@ -3,6 +3,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { sha256, unlinkedPath } from './target.mjs';
 import { digest, validId } from './work-trials.mjs';
+import { validMemoryPlan } from './space-memory.mjs';
 
 export const spaceRoot = () => process.platform === 'win32' ?
   join(os.homedir(), 'AppData', 'Local', 'codex-harness-space-v1') : null;
@@ -32,11 +33,13 @@ export function smallFile(file) {
 export function serialize(root, reservations) {
   const data = { version: 1, root: identity(root, 'directory'), reservations };
   const text = JSON.stringify({ data, checksum: fingerprint(data) });
-  // 開始後の各計測と試料の状態・実測差まで含め、更新中の行には最低 4 KiB を見込む。
+  // 旧行は 4 KiB のまま。新行は開始・再開・直前・終了のメモリ記録に各 512 バイトを加算。
   let budget = Buffer.byteLength(text);
   for (const row of reservations) {
-    if (row.active || (row.scratch && row.scratch.phase !== 'removed'))
-      budget += Math.max(0, 4096 - Buffer.byteLength(JSON.stringify(row)));
+    if (row.active || (row.scratch && row.scratch.phase !== 'removed')) {
+      const capacity = Object.hasOwn(row, 'memoryBytes') ? 6144 : 4096;
+      budget += Math.max(0, capacity - Buffer.byteLength(JSON.stringify(row)));
+    }
   }
   requireSpace(budget <= maxBytes);
   return text;
@@ -48,7 +51,8 @@ export function validate(rows) {
     requireSpace(digest(row.ledger) && digest(row.owner) && digest(row.generation) && !generations.has(row.generation) &&
       validId(row.workId) && validId(row.attempt) && typeof row.volume === 'string' &&
       /^\d+$/.test(row.volume) && ['windows', 'wsl'].includes(row.system) &&
-      Number.isSafeInteger(row.bytes) && row.bytes > 0 && typeof row.active === 'boolean');
+      Number.isSafeInteger(row.bytes) && row.bytes > 0 && typeof row.active === 'boolean' &&
+      (!Object.hasOwn(row, 'memoryBytes') || validMemoryPlan(row.memoryBytes)));
     generations.add(row.generation);
     if (row.active) {
       requireSpace(!active.has(row.owner));

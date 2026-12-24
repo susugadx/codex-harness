@@ -488,16 +488,22 @@ test('Windows の実入口で開始・直前の再計測・終了を行い、保
       'import os from "node:os"; import child from "node:child_process";',
       'import {syncBuiltinESMExports} from "node:module";',
       'os.homedir = () => process.env.TEST_HOME;',
-      'child.execFileSync = (path, args) => { if(args.at(-1)!=="Measure" || process.env.TEST_FREE==="missing") throw Error();',
+      'child.execFileSync = (path, args, options) => { if(args.at(-1)!=="Measure" || process.env.TEST_FREE==="missing") throw Error();',
+      'if (JSON.parse(Buffer.from(options.input,"base64")).memory) {',
+      '  if (process.env.TEST_FAULT==="timeout") throw Object.assign(Error(),{code:"ETIMEDOUT"});',
+      '  const freeBytes=process.env.TEST_FAULT==="partial" ? undefined : Number(process.env.TEST_FREE);',
+      '  return Buffer.from(JSON.stringify({freeBytes,memory:JSON.parse(process.env.TEST_MEMORY)}));',
+      '}',
       'return Buffer.from(process.env.TEST_FREE); };',
       'syncBuiltinESMExports();',
     ].join('\n');
     const entry = fileURLToPath(new URL('../scripts/space.mjs', import.meta.url));
-    const run = (op, input, free, exit) => {
+    const run = (op, input, free, exit, memory = null, fault = '') => {
       const args = ['--import', 'data:text/javascript,' + encodeURIComponent(preload), entry, op];
       if (!['init', 'check'].includes(op)) args.push(dir);
       const result = spawnSync(process.execPath, args, { windowsHide: true, encoding: 'utf8',
-        env: { ...process.env, USERPROFILE: home, TEST_HOME: home, TEST_FREE: free === null ? 'missing' : String(free * GiB) },
+        env: { ...process.env, USERPROFILE: home, TEST_HOME: home, TEST_MEMORY: JSON.stringify(memory), TEST_FAULT: fault,
+          TEST_FREE: free === null ? 'missing' : String(free * GiB) },
         input: JSON.stringify(input) });
       assert.equal(result.status, exit, result.stdout + result.stderr);
       return JSON.parse(result.stdout);
@@ -524,4 +530,35 @@ test('Windows の実入口で開始・直前の再計測・終了を行い、保
     assert.equal(run('end', stopped, null, 0).after.windows.level, 'unknown');
     assert.equal(run('end', stopped, null, 1).allowed, false);
     assert.equal(run('check', check, 26, 0).active, 0);
+
+    const plan = { ...check, ...key, bytes: GiB, memoryBytes: 2 * GiB };
+    const sample = { availableBytes: 3 * GiB, committedBytes: 5 * GiB, commitLimitBytes: 8 * GiB,
+      pageFileBytes: 2 * GiB, pageFileUsedBytes: GiB };
+    assert.equal(run('start', plan, 26, 2).reason, 'memory-unknown');
+    for (const fault of ['timeout', 'partial']) {
+      const diskOnly = run('check', check, 26, 0, sample, fault);
+      assert.equal(diskOnly.windows.freeBytes, 26 * GiB);
+      assert.equal(diskOnly.memory.reason, 'memory-unknown');
+      assert.equal(run('start', plan, 26, 2, sample, fault).reason, 'memory-unknown');
+    }
+    assert.equal(run('check', check, 4, 2, sample, 'timeout').reason, 'recover');
+    assert.equal(run('start', plan, null, 2).reason, 'unknown');
+    const memoryLease = { ...key, drive, generation: run('start', plan, 26, 0, sample).generation };
+    assert.equal(run('check', check, 26, 0, sample).memory.reservedBytes, 2 * GiB);
+    const held = run('resume', memoryLease, 26, 2, sample, 'timeout');
+    assert.equal(held.reason, 'memory-unknown');
+    assert.equal(held.windows.remainingBytes, 25 * GiB);
+    assert.equal(run('resume', memoryLease, 26, 2, { ...sample, availableBytes: GiB }).reason, 'physical-memory');
+    assert.equal(run('before', memoryLease, 26, 2, { ...sample, committedBytes: 6 * GiB }).reason, 'commit-limit');
+    assert.equal(run('before', memoryLease, 26, 0, sample).generation, memoryLease.generation);
+    assert.equal(run('generate', { ...memoryLease, size: 32 }, 26, 2).reason, 'memory-unknown');
+    assert.equal(run('status', key, 0, 0).reservations.at(-1).scratch, undefined);
+    const ended = run('end', { ...memoryLease, stopped: true }, 26, 0, sample, 'timeout');
+    assert.ok(ended.released);
+    assert.equal(ended.after.memory.reason, 'memory-unknown');
+    assert.equal(ended.after.windows.freeBytes, 26 * GiB);
+    const last = run('start', plan, 26, 0, sample);
+    const missing = run('end', { ...key, drive, generation: last.generation, stopped: true }, null, 0);
+    assert.ok(missing.released);
+    assert.equal(missing.after.windows.level, 'unknown');
   });

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { statfsSync, statSync } from 'node:fs';
 import { release } from 'node:os';
 import { spaceLevel } from './space-level.mjs';
+import { memoryPressure, validMemoryPlan } from './space-memory.mjs';
 import { initialize, requireSpace, withReservations, withTrial } from './space-store.mjs';
 import { manageScratch } from './space-scratch.mjs';
 import { windowsOperation } from './space-windows.mjs';
@@ -14,15 +15,24 @@ export function observeGuest() {
   return { freeBytes, observed: Date.now() };
 }
 
-export function measureDrive(drive) {
+function validFreeBytes(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function measureDrive(drive, withMemory = false) {
   requireSpace(process.platform === 'win32' && typeof drive === 'string' && /^[A-Z]$/.test(drive));
   const identify = () => String(statSync(drive + ':\\', { bigint: true }).dev);
   const volume = identify();
-  let freeBytes = null;
-  try { freeBytes = windowsOperation('Measure', { drive }); }
-  catch { /* 空きだけが欠測でも、停止確認済みの同じ予約は解放できる。 */ }
+  const measure = memory => {
+    try { return windowsOperation('Measure', { drive, memory }); }
+    catch { return null; }
+  };
+  // CIM のタイムアウトや不完全な応答ではディスク単独で取り直し、前の応答と混ぜない。
+  const result = withMemory ? measure(true) : null;
+  const { freeBytes, memory } = validFreeBytes(result?.freeBytes) ? result :
+    { freeBytes: measure(false), memory: null };
   requireSpace(identify() === volume);
-  return { volume, freeBytes };
+  return { volume, freeBytes, memory };
 }
 
 function pressure(freeBytes, others, bytes) {
@@ -32,7 +42,7 @@ function pressure(freeBytes, others, bytes) {
 }
 
 // WSL の予約はホストでも計上する。ゲストを別名で呼び分けても重複使用しないよう全 WSL 分を引く。
-function evaluate(host, rows, current, system, bytes, observation) {
+function evaluate(host, rows, current, system, bytes, observation, memoryBytes) {
   const others = rows.filter(r => r.active && r !== current);
   const shared = host.volume === null ? null : others.filter(r => r.volume === host.volume);
   const windows = pressure(host.freeBytes, shared, bytes);
@@ -52,14 +62,21 @@ function evaluate(host, rows, current, system, bytes, observation) {
   else if (levels.includes('hold')) reason = 'hold';
   else if ((windows.level === 'limit' && shared.length) || (report.wsl?.level === 'limit' && guests.length))
     reason = 'parallel';
+  if (memoryBytes !== undefined) {
+    report.memory = memoryPressure(host.memory, others, memoryBytes);
+    // check と解放後の観測ではディスク判定を維持する。どちらも開始許可にはならない。
+    if (bytes > 0) reason ??= report.memory.reason;
+  } else if (bytes > 0 && others.some(r => r.memoryBytes !== undefined)) {
+    reason ??= 'memory-unknown';
+  }
   return { ...report, reason, allowed: reason === null, lightAllowed: true };
 }
 
-function snapshot(measure, drive) {
+function snapshot(measure, drive, withMemory = false) {
   try {
-    const { volume, freeBytes } = measure(drive);
+    const { volume, freeBytes, memory } = measure(drive, withMemory);
     requireSpace(typeof volume === 'string' && /^\d+$/.test(volume));
-    return { volume, freeBytes: Number.isSafeInteger(freeBytes) && freeBytes >= 0 ? freeBytes : null };
+    return { volume, memory, freeBytes: validFreeBytes(freeBytes) ? freeBytes : null };
   } catch { return { volume: null, freeBytes: null }; }
 }
 
@@ -84,8 +101,8 @@ export function spaceCommand({ root, measure = measureDrive }, command, director
     if (command === 'check') {
       checkKeys(input, ['drive', 'system', 'observation']);
       requireSpace(['windows', 'wsl'].includes(input.system));
-      const host = snapshot(measure, input.drive);
-      const report = evaluate(host, rows, null, input.system, 0, input.observation);
+      const host = snapshot(measure, input.drive, true);
+      const report = evaluate(host, rows, null, input.system, 0, input.observation, 0);
       const active = host.volume === null ? null : rows.filter(r => r.active && r.volume === host.volume).length;
       return { ...report, active, interrupted: rows.filter(r =>
         ['creating', 'deleting'].includes(r.scratch?.phase)).length };
@@ -96,26 +113,28 @@ export function spaceCommand({ root, measure = measureDrive }, command, director
       const current = mine.find(r => r.active);
       if (command === 'status') {
         checkKeys(input, ['workId', 'attempt']);
-        return { reservations: mine.map(({ generation, active, bytes, system, volume, scratch, start, resume, before, after }) =>
-          ({ generation, active, bytes, system, volume, scratch, start, resume, before, after })) };
+        return { reservations: mine.map(({ generation, active, bytes, memoryBytes, system, volume, scratch, start, resume, before, after }) =>
+          ({ generation, active, bytes, memoryBytes, system, volume, scratch, start, resume, before, after })) };
       }
       const creating = command === 'start';
       const row = creating ? null : mine.find(r => r.generation === input.generation);
       requireSpace(creating ? !current : row);
-      const host = snapshot(measure, input.drive);
+      const plan = creating ? input : row;
+      const { system, bytes, memoryBytes } = plan;
+      const withMemory = Object.hasOwn(plan, 'memoryBytes');
+      requireSpace(!withMemory || validMemoryPlan(memoryBytes));
+      const host = snapshot(measure, input.drive, withMemory && command !== 'plan' && command !== 'apply');
       if (row) requireSpace(host.volume !== null && row.volume === host.volume);
-      const system = creating ? input.system : row.system;
-      const bytes = creating ? input.bytes : row.bytes;
       requireSpace(['windows', 'wsl'].includes(system) && Number.isSafeInteger(bytes) && bytes > 0);
-      const report = evaluate(host, rows, row, system, bytes, input.observation);
       if (command === 'end') {
         checkKeys(input, [...common, 'generation', 'stopped']);
         requireSpace(row.active && input.stopped === true);
         row.active = false;
-        row.after = evaluate(host, rows, null, system, 0, input.observation);
+        row.after = evaluate(host, rows, null, system, 0, input.observation, withMemory ? 0 : undefined);
         return { released: true, start: row.start, resume: row.resume, before: row.before, after: row.after,
           candidate: row.scratch?.phase === 'ready' };
       }
+      const report = evaluate(host, rows, row, system, bytes, input.observation, memoryBytes);
       if (['generate', 'plan', 'apply'].includes(command)) {
         requireSpace(command === 'generate' || !current);
         checkKeys(input, ['workId', 'attempt', 'drive', 'generation', ...(command === 'generate' ?
@@ -128,7 +147,7 @@ export function spaceCommand({ root, measure = measureDrive }, command, director
       }
       requireSpace(creating || (['resume', 'before'].includes(command) && row.active &&
         (!row.scratch || row.scratch.phase === 'ready')));
-      checkKeys(input, [...common, ...(creating ? ['system', 'bytes'] : ['generation'])]);
+      checkKeys(input, [...common, ...(creating ? ['system', 'bytes', 'memoryBytes'] : ['generation'])]);
       requireSpace(['running', 'completed'].includes(trial.state) &&
         (work.deadline === null || Date.now() < work.deadline));
       if (!creating) row[command] = report;
@@ -136,7 +155,7 @@ export function spaceCommand({ root, measure = measureDrive }, command, director
       if (!creating) return { ...report, generation: row.generation };
       const generation = randomBytes(32).toString('hex');
       rows.push({ owner, ledger: context.ledger, workId: work.workId, attempt: trial.id, generation, system, bytes,
-        volume: host.volume, active: true, start: report, resume: null, before: null });
+        ...(withMemory ? { memoryBytes } : {}), volume: host.volume, active: true, start: report, resume: null, before: null });
       return { ...report, generation };
     });
   }, { statusOnly: command === 'status' });

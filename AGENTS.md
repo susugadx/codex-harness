@@ -143,4 +143,4 @@ Windows の親は Codex・Orca とも[共通の容量管理](docs/space.md)を�
 
 ローカル検査は CI と同じ Node.js 26 LTS、PowerShell 7.4 以上、Python 3.12 と固定した skills-ref を使う。`npm ci --ignore-scripts` で検査用依存を揃え、`npm run check`（strict 型検査と生成物照合）、`python -X utf8 scripts/check-skills.py`、`npm test --silent`（TAP）を実行する。[入出力の制約](SECURITY.md) を守る。
 
-Node.js の新規コードと移行済みの本体・テストは `.mts` を編集する。日常実行用の `.mjs` は [生成手順](README.md#開発とレビュー)に従い、正本と一緒に変更を固定する。型エラーを抑制して通さず、入力検証と実行試験を維持する。
+Node.js の本体・テスト・補助はすべて `.mts` を編集する。日常実行用の `.mjs` は [生成手順](README.md#開発とレビュー)に従い、正本と一緒に変更を固定する。型エラーを抑制して通さず、入力検証と実行試験を維持する。

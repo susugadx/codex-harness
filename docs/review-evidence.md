@@ -5,7 +5,7 @@
 - `createLedger(dir, 'release', { reviewMode: 'two-source', editBase, editRef })` はローカルと Cloud の2経路。新規 GitHub 案件ではこの指定を標準とする。QA・独立レビューは予約せず、`roles` は省略する。親が自動テストと利用入口で正常・異常・反例を確認する。[観測](team-observation.md)には親が照合した最新回の保存一組を使う。
 - `four-source` は従来の4経路。案件で4経路が必須なら開始時に `reviewMode: 'four-source'` を指定する。作成時の方式指定省略と、方式が記録されていない旧台帳にはこちらを適用する。QA・独立レビューの全体検査と追加 task、独立性、追補の要件を維持する。未取得や役の欠落を理由に2経路に切り替えない。
 
-同じ仕事の途中で方式を変更しない。`newWork`、`readLedger`、`updateLedger` の戻り値をそのまま利用すると、予約・終了判定で方式の書き換えを検知する。不一致の間は保留し、所見の持ち越しと検査実績の範囲は元の方式で照合する。`updateLedger` は保存時に元台帳と照合し、方式欄の追加・削除も拒否する。別に作った写しや外部入力の来歴はそれだけでは判別できない。親が仕事 ID と元台帳の方式を照合する。旧台帳・過去の原文と処置はそのまま保存し、再開時は当時の方式で照合する。両方式の[正常例と失敗例](../tests/review-mode.test.mjs)を参照。
+同じ仕事の途中で方式を変更しない。`newWork`、`readLedger`、`updateLedger` の戻り値をそのまま利用すると、予約・終了判定で方式の書き換えを検知する。不一致の間は保留し、所見の持ち越しと検査実績の範囲は元の方式で照合する。`updateLedger` は保存時に元台帳と照合し、方式欄の追加・削除も拒否する。別に作った写しや外部入力の来歴はそれだけでは判別できない。親が仕事 ID と元台帳の方式を照合する。旧台帳・過去の原文と処置はそのまま保存し、再開時は当時の方式で照合する。両方式の[正常例と失敗例](../tests/review-mode.test.mts)を参照。
 
 試行の役は2経路では `parent`、`worker`、`explorer`、4経路ではこれに `harness-qa` と `harness-reviewer` を加える。保存済みの役も追加予約と終了判定で照合する。2経路に担当の検査応答が混在する場合は完了を保留する。
 
@@ -50,13 +50,13 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 
 例えば QA が「minor、`src/import`、終了済み画面の再読込時、一覧と詳細の表示条件が異なる」と報告した場合、親は実際の操作・影響・証拠を原文に残す。台帳と起動履歴から仕事・対象・試行・役・担当を照合し、原文参照 `rawRef`、件数 `count: 1` と原文順の `findings` を `roles` の該当応答に入れる。原因は `cause: '一覧と詳細の表示条件が異なる'`、場所は `location`、成立条件は `condition` に記録する。完全性を確認してから `verified`、`readOk`、`incomplete` を設定する。
 
-上記の `pending.findingSummary.items` で `source: 'harness-qa'`、該当 `rawRef`、`number: 1` の `finding` を原文と照合する。例えば任意の表示改善として見送れる根拠を確かめた場合は、その `finding` と `status: 'non-blocking'`、`action: 'defer'`、要件・成立条件・影響・根拠・判断者を一組で保存し、`savedDecisions` に渡す。原文未取得、原因や件数の不足、重要な確認が未完了の場合は保留する。[この入力を通す例](../tests/review-evidence.test.mjs)を参照。
+上記の `pending.findingSummary.items` で `source: 'harness-qa'`、該当 `rawRef`、`number: 1` の `finding` を原文と照合する。例えば任意の表示改善として見送れる根拠を確かめた場合は、その `finding` と `status: 'non-blocking'`、`action: 'defer'`、要件・成立条件・影響・根拠・判断者を一組で保存し、`savedDecisions` に渡す。原文未取得、原因や件数の不足、重要な確認が未完了の場合は保留する。[この入力を通す例](../tests/review-evidence.test.mts)を参照。
 
 ### 所見と理由の対応
 
 原文内の `number` は1始まりで、別の原文にも同じ番号がある。`items` や `carryForward` の並びは処置の記録順とは限らない。原文の対象・経路・`rawRef`・番号・内容を確かめ、`finding` 全体を理由・実験・正常対照と一組で保存する。配列の添字や原因名で別表の理由を割り当てない。持ち越しや再集計でも組を保ち、追補は確認時の写しを使う。
 
-例えば旧版の修正と今回の見送りがどちらも第1所見なら、[順序を入れ替えた例](../tests/review-mode.test.mjs)のように、各原文に対応する処置を結果の `items` で確かめる。`finish` は参照と追補の一致を検査する。初めから別件の理由を付けて追補まで作ると、自由記述の誤りは検出できない。件数や終了判定が同じでも、対応が不明なら `outstanding` に残す。訂正時は元記録を保持し、原文ごとの新旧対応、根拠、必要な再確認と再判定の結果を別に残す。
+例えば旧版の修正と今回の見送りがどちらも第1所見なら、[順序を入れ替えた例](../tests/review-mode.test.mts)のように、各原文に対応する処置を結果の `items` で確かめる。`finish` は参照と追補の一致を検査する。初めから別件の理由を付けて追補まで作ると、自由記述の誤りは検出できない。件数や終了判定が同じでも、対応が不明なら `outstanding` に残す。訂正時は元記録を保持し、原文ごとの新旧対応、根拠、必要な再確認と再判定の結果を別に残す。
 
 ## 検査入力
 
@@ -109,7 +109,7 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 | `zero` | 必須検査がそろい、持ち越しを含めて指摘ゼロ |
 | `justified` | 所見があり、全件に有効な処置と根拠がそろって進行可能 |
 
-[回帰試験](../tests/review-evidence.test.mjs)の V76 相当例では、QA・独立・Cloud が各0件でローカル P2 が3件。追補がそろうと `total: 3, nonBlocking: 3, deferred: 2, outcome: 'justified'` となる。
+[回帰試験](../tests/review-evidence.test.mts)の V76 相当例では、QA・独立・Cloud が各0件でローカル P2 が3件。追補がそろうと `total: 3, nonBlocking: 3, deferred: 2, outcome: 'justified'` となる。
 
 4経路の仕事で `reviews` 自体を省略した旧呼び出しは従来の集計・返却形式を維持する。旧方式の外部検査と過去所見は従来どおり親が照合する。2経路では `reviews` を毎回渡す。台帳に外部レビュー用の担当を追加する必要はない。
 

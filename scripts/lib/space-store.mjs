@@ -3,7 +3,7 @@ import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { windowsOperation } from './space-windows.mjs';
-import { sha256, unlinkedPath } from './target.mjs';
+import { sha256, sortedJsonHash, unlinkedPath } from './target.mjs';
 import { readLedger, reviewModeOf } from './work.mjs';
 import { validId, validStart, validTrialRole, validTrialState } from './work-trials.mjs';
 import { fingerprint, identify, identity, readBook, requireSpace, serialize, smallFile, validate } from './space-book.mjs';
@@ -15,15 +15,6 @@ function locked(dir, name, action) {
   const fd = openSync(path, 'wx', 0o600);
   try { return action(); }
   finally { closeSync(fd); unlinkSync(path); }
-}
-
-// 台帳の継続条件と同じく、オブジェクトのキー順だけを無視する。
-// 承認・証拠・予約簿自体のハッシュには適用しない。
-function ownerOf(dir, header, source) {
-  return sha256(JSON.stringify([identity(dir, 'directory'), header, source], (_, value) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
-      : value));
 }
 
 // この順でのみ二つのロックを取る。仕事の更新中に終了証拠や作成元を読み替えない。
@@ -50,7 +41,7 @@ export function withTrial(directory, request, save, action) {
     requireSpace(trial);
     const { attempts, ...header } = work;
     const { state, ended, changes, ...source } = trial;
-    const owner = ownerOf(dir, header, source);
+    const owner = sortedJsonHash([identity(dir, 'directory'), header, source]);
     const ledger = fingerprint(identity(dir, 'directory'));
     const result = action({ work, trial, owner, ledger });
     // 試行回収と競合しないよう、両方のロックを保持したまま確定する。

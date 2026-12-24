@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, renameS
 import { join } from 'node:path';
 import { activeEdit } from './edit-evidence.mjs';
 import { reviewModeOf } from './work.mjs';
-import { sha256, unlinkedPath, worktreeIdentity } from './target.mjs';
+import { sha256, sortedJsonHash, unlinkedPath, worktreeIdentity } from './target.mjs';
 import { digest, latestTrials, ledgerRecord, taskKey, validId, validStart, validTrialState } from './work-trials.mjs';
 
 function requireValue(ok) {
@@ -74,10 +74,19 @@ function selected(work, tree, id, agent) {
   return a;
 }
 
-// 仕事と担当は台帳の値に結ぶ。状態と回収結果が変わっても同じ試行を参照する。
+// 状態と回収結果が変わっても同じ試行を参照する。
+function trialSource({ state, ended, changes, ...source }) {
+  return source;
+}
+
+function matchesSource(saved, trial) {
+  const source = trialSource(trial);
+  // 旧記録は現在のキー順でも照合する。保存時の順序を推測しない。
+  return saved === sortedJsonHash(source) || saved === hash(source);
+}
+
 function bind(record, trial) {
-  const { state, ended, changes, ...source } = trial;
-  return { ...record, attempt: trial.id, agent: trial.agent, source: hash(source), progress: null,
+  return { ...record, attempt: trial.id, agent: trial.agent, source: sortedJsonHash(trialSource(trial)), progress: null,
     updated: Math.max(record.updated, trial.started) };
 }
 
@@ -224,7 +233,7 @@ export function resume(command, directory, root, input) {
       requireValue(readFile(marker, 128) === binding);
       record = saved.record;
       requireValue(saved.checksum === hash(record) && record.binding === binding &&
-        record.source === bind(record, trial).source && record.attempt === trial.id && record.agent === trial.agent);
+        matchesSource(record.source, trial) && record.attempt === trial.id && record.agent === trial.agent);
       const current = view(record, trial, dashboard, work, false);
       if (command === 'show') return current;
       record = change(command, input, { root, tree, work, trial, record, token: current.token,

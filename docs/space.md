@@ -8,7 +8,7 @@ Windows の Node.js 26 と PowerShell 7.4 以上を使う。Program Files 配下
 
 現行の実行ポリシーで `scripts/SpaceScratch.ps1` を実行できることが必要。`init` は予約簿を作る前にホームの固定ドライブで計測を試す。`measurement-unavailable` の場合はドライブ、PATH、PowerShell の版と実行ポリシーを確認する。例えば Restricted ではスクリプトを実行できない。設定を変更したり制限を迂回したりせず、未確認の間は重い処理を保留する。既に初期化済みなら `check` で対象ドライブを確認する。
 
-次はどちらのアプリの Windows 端末でも使える例。既存の試行 `build` に、作業先と一時出力を合わせて 2 GiB の追加書き込みを見込む。仕事の開始時は `check` から使える。書き込みの大きな処理は一つずつ `start` し、同じ試行で重ねない。別ボリュームも使う場合は対象ごとに別試行で予約をそろえる。
+次はどちらのアプリの Windows 端末でも使える例。既存の試行 `build` に、作業先と一時出力を合わせて 2 GiB の追加書き込みと、余裕を含めて 3 GiB の追加メモリを見込む。仕事の開始時は `check` から使える。重い処理は一つずつ `start` し、同じ試行で重ねない。別ボリュームも使う場合は対象ごとに別試行で予約をそろえる。
 
 ```powershell
 $cli = 'C:\tools\harness\scripts\space.mjs'
@@ -17,7 +17,7 @@ $volume = @{ drive = 'C'; system = 'windows' }
 $volume | ConvertTo-Json -Compress | node $cli check
 # 以下は仕事と試行を予約した後に使う。
 $key = @{ workId = 'Sample'; attempt = 'build' }
-$start = $key + $volume + @{ bytes = 2GB }
+$start = $key + $volume + @{ bytes = 2GB; memoryBytes = 3GB }
 $json = $start | ConvertTo-Json -Compress | node $cli start $dir
 if ($LASTEXITCODE -ne 0) { throw $json }
 $lease = $key + @{ drive = 'C'; generation = ($json | ConvertFrom-Json).generation }
@@ -62,6 +62,27 @@ if ($LASTEXITCODE -ne 0) { throw '解放未確認。status と原本を照合す
 軽量な調査・回復は続けられる。重い処理の `bytes` は正の整数で、見積もり不明を 0 にしない。例えば 26 GiB に 9 GiB ずつの二件を出すと、最初は 17 GiB で許可、二件目は 8 GiB で保留。
 
 WSL 内部に書く場合だけ、**既に起動中の対象の WSL 端末で**、書き込み先のファイルシステム上から `node /path/to/scripts/space.mjs observe-wsl` を実行する。出力の JSON オブジェクトを Windows 側の `observation` に渡す。`check` と `start` は `system = 'wsl'`、`drive` は仮想ディスクを置く Windows ドライブ。以後も `resume`、`before`、`end` ごとに取り直す。30 秒を超えた値、未来の値、欠測は不明。ゲスト側では全 WSL 予約を保守的に合算し、ホスト側では同じボリュームの Windows と WSL の予約を合算する。どちらかが保留なら進めない。WSL の起動、仮想ディスク操作、観測値の出所の自動認証は行わない。Windows に直接書くマウント先では Windows の判定を使う。
+
+## Windows のメモリと順番待ち
+
+重い処理では `start` に `memoryBytes` を付ける。物理メモリとコミットの両方をまかなえる追加ピークに、ほかの作業と見積もり誤差の余裕を含め、バイト単位の正の安全整数で渡す。ディスクの `bytes` とは別に見積もる。見積もれない間は軽量作業を進める。同じ世代では変更できない。
+
+同じ排他中に信頼済みの PowerShell からローカルの CIM を読み、毎回 `memory.sample` に物理空き `availableBytes`、現在のコミット量 `committedBytes` と上限 `commitLimitBytes`、ページファイル全体の割当 `pageFileBytes` と使用量 `pageFileUsedBytes` をバイト単位で返す。ページファイルは MiB 単位の観測を換算する。ファイル名やプロセス情報は保存しない。ページファイルが増減しても、新しいディスク空きとコミット上限を使い、変化量は二重に差し引かない。将来の拡張は当てにしない。各測定や処理開始の間の変化は防げない。
+
+Windows の全ドライブ・全 WSL にまたがる他の有効予約の合計 `memory.reservedBytes` と、今回の `memory.plannedBytes` を以下からそれぞれ差し引く。再開時も自分の予定は一度だけ数える。既に一部を使用中でも予定は全量を見込む。
+
+| 判定対象 | 差引後 | 0 以下で保留する理由 |
+| --- | --- | --- |
+| 物理空き | `physicalRemainingBytes` | `physical-memory` |
+| コミット上限から現在量を引いた余力 | `commitRemainingBytes` | `commit-limit` |
+
+欠測、計算不能、見積もりのない他の有効予約があれば `memory-unknown` で保留する。ディスク側も保留なら全体の `reason` はディスクを優先し、メモリは `memory.reason` で確認できる。`check` と解放後の `after` は追加予定ゼロで観測する。全体の判定は従来どおりディスクについて返すため、メモリの不足・不明は `memory.reason` を見る。
+
+メモリとディスクの同時計測がタイムアウトした場合や、有効なディスク空きが返らなかった場合は、ディスクだけを一度取り直す。取り直せてもメモリは不明のままとし、メモリ付きの処理は保留する。ディスクも測れなければ全体の判定は `unknown` になる。
+
+`start` が保留なら予約は増えない。他の処理が終わるなど状況が変わったら取り直す。`resume`、`before`、`generate` の保留では既存の世代を維持する。軽量作業を進め、回復後に同じ予約で再判定する。自動起動や先着順の保証はない。`status` は実測せず保存記録を返す。メモリが測れないときも所有・ボリューム・世代と停止を照合して `end` できる。検査自体を省略しない。
+
+旧形式の `memoryBytes` 省略は互換用。旧形式同士はディスクだけを判定し、メモリ不足を防げない。新旧混在はどちらを先に予約しても後続を保留する。同じ版のコマンドで旧処理の終了と解放を確認してから切り替える。旧版のスクリプトとの同時使用は避ける。予約簿は更新中の旧行に従来どおり 4 KiB、新行に 6 KiB 以上の保存余地を確保する。
 
 ## 試料の生成と整理
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { renderPatrol } from '../scripts/lib/patrol.mts';
+import { renderPatrol } from '../scripts/lib/patrol.mjs';
 
 const key = { project: 'P', workId: 'W7', revision: 'R2', id: 'A' };
 const done = { ...key, state: 'completed' };

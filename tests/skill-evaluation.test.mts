@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareTrials } from '../scripts/lib/skill-evaluation.mts';
+import { compareTrials } from '../scripts/lib/skill-evaluation.mjs';
 
 function sample() {
   const trials = ['old', 'new'].flatMap(version => [1, 2].map(round => ({

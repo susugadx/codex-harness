@@ -2,8 +2,19 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+interface Asset {
+  source: string;
+  relative: string;
+  destination: string;
+  kind: 'Roles' | 'Skills';
+}
+
+interface InventoryManifest {
+  artifacts: { sourceRoot: string; files: string[] }[];
+}
+
 // 名前はデータとして渡し、配布側の判定を一括して使う。対象外と判定不能を区別する。
-export function selectAssets(root, items) {
+export function selectAssets(root: string, items: Asset[]): string[] {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
@@ -28,18 +39,19 @@ ConvertTo-Json -InputObject $selected.ToArray() -Compress
   });
   if (result.error) throw result.error;
   if (result.status !== 0 || result.stderr) throw new Error(`asset classification failed: ${result.stderr}`);
-  const selected = JSON.parse(result.stdout);
+  const selected: unknown = JSON.parse(result.stdout);
   if (!Array.isArray(selected)) throw new Error('asset classification did not return an array');
+  if (!selected.every((name: unknown) => typeof name === 'string')) throw new Error('invalid asset name');
   return selected;
 }
 
 // 配布可能な原本を manifest と独立に列挙する。配布対象の決定には使わない。
-export function inventory(root, manifest) {
+export function inventory(root: string, manifest: InventoryManifest) {
   const candidates = [];
   if (lstatSync(path.join(root, 'policy/windows/AGENTS.md'), { throwIfNoEntry: false })?.isFile()) {
     candidates.push('policy/windows/AGENTS.md');
   }
-  const items = [];
+  const items: Asset[] = [];
   for (const entry of readdirSync(path.join(root, 'agents'), { withFileTypes: true })) {
     if (entry.isFile()) items.push({ source: `agents/${entry.name}`, relative: entry.name,
       destination: `.codex/agents/${entry.name}`, kind: 'Roles' });

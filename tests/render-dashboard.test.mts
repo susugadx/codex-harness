@@ -10,13 +10,13 @@ const item = {
 };
 const project = { title: '印刷改善', updatedAt: '4月1日 10時 JST', items: [item] };
 
-function run(input, ...args) {
+function run(input: string | Buffer, ...args: string[]) {
   const result = spawnSync(process.execPath, [cli, ...args], { input, encoding: 'utf8' });
   assert.ifError(result.error);
   return result;
 }
 
-function render(data) {
+function render(data: unknown) {
   const result = run(JSON.stringify(data));
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
@@ -32,6 +32,7 @@ test('同じ対象の旧版、再検査、担当終了を独立して表示し�
   const html = render({ ...project, items: [old, current, item] });
   assert.ok(html.includes(project.updatedAt));
   const cards = html.match(/<article>.*?<\/article>/gs);
+  assert.ok(cards);
   assert.equal(cards.length, 3);
   for (const [index, record] of [old, current, item].entries()) {
     for (const value of Object.values(record)) assert.ok(cards[index].includes(value));
@@ -41,7 +42,7 @@ test('同じ対象の旧版、再検査、担当終了を独立して表示し�
     assert.match(card, /統括の受入記録<\/dt><dd>未確認/);
     assert.match(card, /利用量・欠測<\/dt><dd>未確認/);
   }
-  assert.equal(cards[2].match(/<dd>未確認/g).length, 4);
+  assert.equal(cards[2].match(/<dd>未確認/g)?.length, 4);
   assert.match(render({ ...project, items: [] }), /進捗は未確認/);
 });
 
@@ -54,7 +55,14 @@ test('すべての表示値をテキストに限定し、単体で読める静�
   assert.match(html, /width=device-width/);
   assert.match(html, /@media \(max-width:/);
   assert.doesNotMatch(html, /<(img|script|link|iframe|a)\b|url\(|@import/i);
-  assert.equal(html.match(/&lt;\/title&gt;&lt;img src="x"&gt;&amp;/g).length, Object.keys(fields).length + 3);
+  assert.equal(html.match(/&lt;\/title&gt;&lt;img src="x"&gt;&amp;/g)?.length, Object.keys(fields).length + 3);
+});
+
+test('UTF-8 の上限ちょうどまでの入力は受け入れる', () => {
+  const data = JSON.stringify(project);
+  const result = run(data + ' '.repeat(2 ** 21 - Buffer.byteLength(data)));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /印刷改善/);
 });
 
 test('不正な JSON・型・文字・サイズやパス引数は入力を転載せず拒否する', () => {

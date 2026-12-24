@@ -4,21 +4,30 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ledgerDirectory } from './helpers/ledger-directory.mts';
-import { directRecord, runObservation } from './helpers/observation-cli.mjs';
+import { directRecord, runObservation } from './helpers/observation-cli.mts';
 import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { observeWorkRecords, projectLedger } from '../scripts/lib/work-observation.mjs';
+import { field, parseReport, present } from './helpers/team-observation-fixture.mts';
+import type { Job, Usage } from './helpers/work-evidence-fixture.mts';
+import { ledgerRecord } from '../scripts/lib/work-trials.mjs';
+import type { NewLedger } from '../scripts/lib/work.mjs';
 
 const project = sha256('project');
 const targetId = sha256('target');
 const end = Date.parse('2026-12-16T06:00:00+09:00');
 const start = end - 86_400_000;
 const window = { kind: 'daily', endDate: '2026-12-16' };
-const batch = (...jobs) => ({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete: true, window, jobs });
-const counts = input => ({ input, output: 0 });
+const batch = (...jobs: unknown[]) => ({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete: true, window, jobs });
+const counts = (input: number) => ({ input, output: 0 });
 
-function job(workId, value = 17, began = start + 10) {
+interface SampleJob extends Omit<Job, 'ledger'> {
+  ledger: NewLedger;
+  attempts: (NonNullable<Job['attempts']>[number] & { usage: Usage })[];
+}
+
+function job(workId: string, value = 17, began = start + 10): SampleJob {
   const ledger = newWork(workId, {}, began);
   reserve(ledger, { id: 'trial', role: 'parent', agent: 'private-agent', writes: ['private/file'] }, began);
   settle(ledger, 'trial', 'completed', began + 100);
@@ -41,23 +50,23 @@ test('編集予約の欠測を仕事・期間の網羅申告で補わない。�
     entry.editCoverage = 'missing';
     const report = run();
     assert.equal(report.usage.total, null);
-    assert.equal(report.works[0].acceptedLifetimeUsage.total, null);
+    assert.equal(report.works[0].acceptedLifetimeUsage?.total, null);
     assert.equal(report.trends.inventoryComplete, false);
     delete entry.editCoverage;
-    assert.equal(run().usage.total.total, 17);
+    assert.equal(run().usage.total?.total, 17);
     entry.ledger.editBase = 'a'.repeat(40);
     assert.equal(run().usage.total, null);
     entry.editCoverage = 'complete';
-    assert.equal(run().usage.total.total, 17);
+    assert.equal(run().usage.total?.total, 17);
     entry.editCoverage = 'unchanged';
-    assert.equal(run().usage.total.total, 17);
+    assert.equal(run().usage.total?.total, 17);
   }
 });
 
 test('編集の欠測がある期間でも別の分類の確定量を保ち、前期開始の欠測を同じ分類で見逃さない', () => {
   const current = job('current', 0);
   const gap = { ...job('gap', 5), editCoverage: 'missing', category: 'harness' };
-  function totals(other, inventoryComplete) {
+  function totals(other: Job, inventoryComplete?: boolean) {
     const jobs = [current, other];
     const direct = observeTeam({ schemaVersion: 1, scopeId: sha256('all'), inventoryComplete,
       period: { start, end }, records: jobs.map(directRecord) });
@@ -93,24 +102,25 @@ test('予約欠測は当人の内訳を保留し、別の旧仕事の期間内�
   const missing = { ...job('missing', 9), editCoverage: 'missing' };
   const report = observeWorkRecords(batch(known, missing));
   assert.equal(report.usage.total, null);
-  assert.equal(report.usage.observed.total, 9);
-  const zero = report.works.find(work => work.usage.observed.total === 0);
-  assert.equal(zero.usage.total.total, 0);
-  assert.equal(zero.acceptedLifetimeUsage.total, null);
-  assert.equal(report.works.find(work => work !== zero).usage.total, null);
+  assert.equal(report.usage.observed?.total, 9);
+  const zero = report.works.find(work => work.usage.observed?.total === 0);
+  assert.ok(zero);
+  assert.equal(zero.usage.total?.total, 0);
+  assert.equal(zero.acceptedLifetimeUsage?.total, null);
+  assert.equal(report.works.find(work => work !== zero)?.usage.total, null);
   const partial = observeWorkRecords({ ...batch(known, missing), inventoryComplete: false });
   assert.ok(partial.works.every(work => work.usage.total === null));
 });
 
 test('確認済みの旧予約は観測用に再投影しても失わない', () => {
-  const entry = job('legacy');
+  const entry: Job = job('legacy');
   entry.editCoverage = 'complete';
   for (let i = 0; i < 3; i++) {
-    assert.equal(observeWorkRecords(batch(entry)).usage.total.total, 17);
-    entry.ledger = projectLedger(entry.ledger);
+    assert.equal(observeWorkRecords(batch(entry)).usage.total?.total, 17);
+    entry.ledger = present(projectLedger(entry.ledger));
     assert.doesNotMatch(JSON.stringify(entry.ledger), /private-agent|private.file/);
   }
-  entry.ledger.attempts = [];
+  present(entry.ledger).attempts = [];
   entry.attempts = [];
   assert.equal(observeWorkRecords(batch(entry)).usage.total, null);
 });
@@ -125,12 +135,12 @@ test('成果物だけの親試行や空台帳で編集予約の網羅を裏付�
   entry.attempts = [];
   assert.equal(observeWorkRecords(batch(entry)).usage.total, null);
   entry.editCoverage = 'unchanged';
-  assert.equal(observeWorkRecords(batch(entry)).usage.total.total, 0);
+  assert.equal(observeWorkRecords(batch(entry)).usage.total?.total, 0);
 });
 
 test('selected ledger projection and CLI preserve v1 keys, evidence, and private fields stay local', t => {
   const entry = job('private-job');
-  entry.ledger.attempts[0].notes = 'private-note';
+  Object.assign(entry.ledger.attempts[0], { notes: 'private-note' });
   const dir = ledgerDirectory(t, 'observation-');
   assert.equal(projectLedger(readLedger(dir)), null);
   writeFileSync(join(dir, 'work.json'), 'null');
@@ -146,24 +156,24 @@ test('selected ledger projection and CLI preserve v1 keys, evidence, and private
   assert.equal(standard.status, 0, standard.stderr);
   assert.equal(projected.status, 0, projected.stderr);
   assert.doesNotMatch(projected.stdout, /private|dependsOn|writes|budget/);
-  const { intake, ...report } = JSON.parse(projected.stdout);
+  const parsed = parseReport(projected.stdout);
+  assert.ok(ledgerRecord(parsed));
+  const { intake, ...report } = parsed;
   assert.deepEqual(intake, { ledgers: 1, issues: [] });
-  assert.deepEqual(report, JSON.parse(standard.stdout));
-  assert.equal(report.usage.total.total, 17);
-  assert.equal(report.trends.cohorts[0].byParent['gpt-6.3-astra/high/standard'].acceptedLifetimeTokens.median, 17);
+  assert.deepEqual(report, parseReport(standard.stdout));
+  assert.equal(field(report, 'usage', 'total', 'total'), 17);
+  assert.equal(field(report, 'trends', 'cohorts', 0, 'byParent', 'gpt-6.3-astra/high/standard', 'acceptedLifetimeTokens', 'median'), 17);
   assert.equal(report.comparison, null);
   assert.equal(report.candidate, null);
-  const explicit = batch(entry);
-  delete explicit.window;
-  explicit.period = { start, end };
-  assert.deepEqual(observeWorkRecords(explicit), JSON.parse(projected.stdout));
+  const { window: scheduled, ...explicit } = batch(entry);
+  assert.deepEqual(observeWorkRecords({ ...explicit, period: { start, end } }), parsed);
 });
 
 test('failed, stopped, unaccepted, missing usage and inaccessible ledgers are independent', () => {
-  const jobs = ['failed', 'stopped', 'unaccepted'].map((outcome, i) => {
+  const jobs = (['failed', 'stopped', 'unaccepted'] as const).map((outcome, i) => {
     const entry = job(outcome, i + 1);
     delete entry.acceptedAt;
-    if (i !== 2) entry.ledger.attempts[0].state = outcome;
+    if (outcome !== 'unaccepted') entry.ledger.attempts[0].state = outcome;
     entry.outcomeHistory = [{ at: start + 115, outcome }, { at: end, outcome: 'unknown' }];
     return entry;
   });
@@ -173,22 +183,23 @@ test('failed, stopped, unaccepted, missing usage and inaccessible ledgers are in
   const input = batch(...jobs, missing, legacy, missing);
   const report = observeWorkRecords(input);
   assert.deepEqual(report, observeWorkRecords(batch(...input.jobs.toReversed())));
-  assert.deepEqual(report.trends.cohorts.find(c => c.category === 'product').outcomes,
+  assert.deepEqual(report.trends.cohorts.find(c => c.category === 'product')?.outcomes,
     { failed: 1, stopped: 1, unaccepted: 1 });
   assert.equal(report.stages.parent.failed, 1);
   assert.equal(report.stages.parent.stopped, 1);
-  assert.equal(report.usage.observed.total, 6);
+  assert.equal(report.usage.observed?.total, 6);
   assert.equal(report.usage.total, null);
   assert.equal(report.groups.unknown.byOutcome.unknown.works, 1);
   assert.equal(report.trends.inventoryComplete, false);
   assert.equal(report.works.length, 4);
   assert.deepEqual(report.intake.issues.map(i => i.reason), ['ledger-unavailable', 'usage-source-unavailable']);
-  assert.equal(report.intake.issues[1].trial, report.works.find(w => !w.category).trials[0].key);
+  assert.equal(report.intake.issues[1].reason, 'usage-source-unavailable');
+  assert.equal(report.intake.issues[1].trial, present(report.works.find(w => !w.category)).trials[0].key);
   const restored = observeWorkRecords(batch(job(missing.workId)));
   assert.equal(report.intake.issues[0].work, restored.works[0].key);
   assert.equal(restored.key, report.key);
   assert.equal(observeWorkRecords(batch(missing)).usage.total, null);
-  assert.equal(observeWorkRecords(batch()).usage.total.total, 0);
+  assert.equal(observeWorkRecords(batch()).usage.total?.total, 0);
 });
 
 test('inclusive parent and repeated events use the same origin across projects and categories', () => {
@@ -199,19 +210,20 @@ test('inclusive parent and repeated events use the same origin across projects a
   settle(item.ledger, 'child', 'failed', start + 100);
   const child = { ...structuredClone(parent), id: 'child', parent: 'trial', model: 'gpt-6.2-sol' };
   child.usage.scope = 'exclusive';
-  child.usage.rows.push(structuredClone(child.usage.rows[0]));
+  const rows = present(child.usage.rows);
+  rows.push(structuredClone(rows[0]));
   item.attempts.push(child);
   const overhead = job('tooling', 7);
   overhead.category = 'harness';
   const report = observeWorkRecords(batch(item, overhead));
-  assert.equal(report.groups.product.byOutcome.accepted.periodUsage.observed.total, 17);
-  assert.equal(report.groups.harness.byOutcome.accepted.periodUsage.total.total, 7);
-  assert.equal(report.usage.observed.total, 24);
+  assert.equal(report.groups.product.byOutcome.accepted.periodUsage.observed?.total, 17);
+  assert.equal(report.groups.harness.byOutcome.accepted.periodUsage.total?.total, 7);
+  assert.equal(report.usage.observed?.total, 24);
   assert.equal(report.usage.total, null);
   assert.ok(report.usage.reasons.includes('non_exclusive'));
   assert.equal(report.stages.worker.failed, 1);
-  const trials = report.works.find(w => w.category === 'product').trials;
-  assert.equal(trials.find(t => t.role === 'worker').parent, trials.find(t => t.role === 'parent').key);
+  const trials = present(report.works.find(w => w.category === 'product')).trials;
+  assert.equal(present(trials.find(t => t.role === 'worker')).parent, present(trials.find(t => t.role === 'parent')).key);
   overhead.project = sha256('other');
   overhead.attempts[0].usage = structuredClone(child.usage);
   const duplicate = observeWorkRecords(batch(item, overhead));
@@ -234,10 +246,10 @@ test('JST Wednesday recomputes cumulative boundaries, events and acceptance from
   assert.equal(daily.trends.cohorts[0].acceptedLifetimeTokens.median, 20);
   const weekly = observeWorkRecords({ ...data, window: { ...window, kind: 'weekly' } });
   assert.equal(weekly.period.start, Date.parse('2026-12-09T06:00:00+09:00'));
-  assert.equal(weekly.usage.total.total, 20);
+  assert.equal(weekly.usage.total?.total, 20);
   assert.notEqual(weekly.key, daily.key);
   const tomorrow = observeWorkRecords({ ...data, window: { ...window, endDate: '2026-12-17' } });
-  assert.equal(tomorrow.usage.total.total, 2);
+  assert.equal(tomorrow.usage.total?.total, 2);
   assert.equal(tomorrow.trends.cohorts[0].outcomes.accepted, 1);
 });
 
@@ -254,10 +266,10 @@ test('projection rejects malformed values before serializing the ledger', () => 
 test('non-digest targets stay local and allow corroborated supplements', () => {
   for (const legacy of ['', 'a'.repeat(40), 'private/path', { path: 'private/path' }]) {
     const entry = job('legacy');
-    entry.ledger.attempts[0].targetId = legacy;
-    assert.equal(projectLedger(entry.ledger).attempts[0].targetId, undefined);
+    Object.assign(entry.ledger.attempts[0], { targetId: legacy });
+    assert.equal(present(projectLedger(entry.ledger)).attempts[0].targetId, undefined);
     const report = observeWorkRecords(batch(entry));
-    assert.equal(report.usage.total.total, 17);
+    assert.equal(report.usage.total?.total, 17);
     assert.ok(report.works[0].trials[0].target);
     delete entry.attempts[0].targetId;
     assert.equal(observeWorkRecords(batch(entry)).works[0].trials[0].target, null);
@@ -295,7 +307,7 @@ test('daily parent settings span earlier days, exclude post-acceptance activity 
   assert.ok(observeWorkRecords(batch(incomplete)).trends.cohorts[0].byParent['gpt-6.3-astra/high/unknown']);
   mixed.acceptedAt = start;
   const after = observeWorkRecords(batch(mixed));
-  assert.equal(after.usage.total.total, 7);
+  assert.equal(after.usage.total?.total, 7);
   assert.equal(after.trends.cohorts[0].byParent['gpt-6.3-astra/high/standard'].acceptedLifetimeTokens.median, 5);
 });
 
@@ -311,7 +323,7 @@ test('strict comparison evidence and candidate key survive projection, unavailab
   const report = observeWorkRecords(data);
   const original = observeTeam({ schemaVersion: 1, scopeId: data.scopeId, inventoryComplete: true,
     period: { start, end }, comparison, records: jobs.map(directRecord) });
-  assert.equal(report.comparison.matched, 2);
+  assert.equal(report.comparison?.matched, 2);
   assert.ok(report.candidate?.key);
   assert.deepEqual(report.candidate, original.candidate);
   assert.deepEqual(report.trends.cohorts, []);
@@ -319,7 +331,7 @@ test('strict comparison evidence and candidate key survive projection, unavailab
   for (const [periodComplete, registration, eligible] of [
     [true, {}, true], [false, {}, false],
     [true, { inventoryComplete: false }, false], [false, { inventoryComplete: true }, true],
-  ]) {
+  ] as const) {
     const input = { ...data, inventoryComplete: periodComplete, comparison: { ...plan, ...registration } };
     const result = observeWorkRecords(input);
     assert.equal(result.candidate?.key ?? null, eligible ? report.candidate.key : null);
@@ -331,19 +343,32 @@ test('strict comparison evidence and candidate key survive projection, unavailab
     assert.deepEqual(independent.candidate, result.candidate);
     const missingEdit = observeWorkRecords({ ...input, jobs: [{ ...jobs[0], editCoverage: 'missing' }, ...jobs.slice(1)] });
     assert.equal(missingEdit.candidate, null);
-    assert.equal(missingEdit.comparison.overall.reduction, null);
+    assert.equal(missingEdit.comparison?.overall?.reduction, null);
   }
   const outside = { ...job('future', 5, end), editCoverage: 'missing' };
   assert.deepEqual(observeWorkRecords({ ...data, jobs: [...jobs, outside] }).comparison, report.comparison);
   const partial = observeWorkRecords({ ...data, jobs: [...jobs, { project, workId: 'missing', ledger: null }] });
   assert.equal(partial.candidate, null);
-  assert.equal(partial.comparison.overall.reduction, null);
+  assert.equal(partial.comparison?.overall?.reduction, null);
+});
+
+test('バッチ・仕事要素の null と undefined、定時窓の null は TypeError にし、台帳の欠測と区別する', () => {
+  const current = job('current');
+  for (const input of [null, undefined, batch(null), batch(undefined), { ...batch(current), window: null }]) {
+    assert.throws(() => observeWorkRecords(input), TypeError);
+  }
+  const report = observeWorkRecords(batch(current, { project, workId: 'missing', ledger: null }));
+  assert.deepEqual(report.period, { start, end });
+  assert.equal(report.intake.ledgers, 1);
+  assert.deepEqual(report.intake.issues.map(issue => issue.reason), ['ledger-unavailable']);
+  assert.equal(report.usage.observed?.total, 17);
+  assert.equal(report.usage.total, null);
 });
 
 test('仕事投影は期間指定と台帳の帰属・追加入力を照合する', () => {
   const current = job('private-job');
-  assert.equal(observeWorkRecords(batch(current)).usage.observed.total, 17);
-  const cases = [
+  assert.equal(observeWorkRecords(batch(current)).usage.observed?.total, 17);
+  const cases: [string, unknown, RegExp][] = [
     ['週次の締め曜日', { ...batch(), window: { kind: 'weekly', endDate: '2026-12-17' } }, /invalid closing date/],
     ['暦日にない日付', { ...batch(), window: { kind: 'daily', endDate: '2026-02-30' } }, /invalid closing date/],
     ['期間の二重指定', { ...batch(), period: { start, end } }, /invalid work batch/],
@@ -365,13 +390,14 @@ test('観測 CLI は不正入力を固定メッセージで拒否し、入力原
   const valid = JSON.stringify(batch(current));
   const padded = valid.padEnd(2 * 1024 * 1024);
   assert.equal(runObservation(padded, ['--from-work']).status, 0);
-  for (const [label, input, args] of [
+  const cases: [string, unknown, string[]][] = [
     ['帰属違い', batch({ ...current, workId: 'other' }), ['--from-work']],
     ['UTF-8 不正', Buffer.from([0xff]), ['--from-work']],
     ['サイズ超過', padded + ' ', ['--from-work']],
     ['位置引数', batch(current), ['--from-work', 'private-path']],
     ['直接入力と仕事の混在', { ...batch(current), period: { start, end }, records: [] }, []]
-  ]) {
+  ];
+  for (const [label, input, args] of cases) {
     const result = runObservation(input, args);
     assert.equal(result.status, 2, label);
     assert.equal(result.stdout, '', label);
@@ -381,7 +407,7 @@ test('観測 CLI は不正入力を固定メッセージで拒否し、入力原
 
 test('documented projection hides malformed ledger contents and feeds normal records to the CLI', t => {
   const doc = readFileSync(new URL('../docs/team-observation.md', import.meta.url), 'utf8');
-  const example = doc.match(/@'\r?\n([\s\S]*?)\r?\n'@ \| node --input-type=module - /)[1];
+  const example = present(doc.match(/@'\r?\n([\s\S]*?)\r?\n'@ \| node --input-type=module - /))[1];
   const dir = ledgerDirectory(t, 'work-example-');
   const project = () => spawnSync(process.execPath, ['--input-type=module', '-', dir], {
     cwd: new URL('../', import.meta.url), input: example, encoding: 'utf8',
@@ -393,7 +419,7 @@ test('documented projection hides malformed ledger contents and feeds normal rec
   updateLedger(dir, () => ledger);
   const ok = project();
   assert.equal(ok.status, 0);
-  assert.equal(JSON.parse(runObservation(ok.stdout, ['--from-work']).stdout).usage.observed.total, 120);
+  assert.equal(field(parseReport(runObservation(ok.stdout, ['--from-work']).stdout), 'usage', 'observed', 'total'), 120);
   writeFileSync(join(dir, 'work.json'), 'PRIVATE-BROKEN-LEDGER');
   const bad = project();
   assert.equal(bad.status, 2);

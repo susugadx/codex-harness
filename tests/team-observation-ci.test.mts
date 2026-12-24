@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runObservation } from './helpers/observation-cli.mjs';
+import { runObservation } from './helpers/observation-cli.mts';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { present, observeComparison, type External, key, supportTarget, window,
   counts, makeRecord, input, plan, comparisonInput, matched } from './helpers/team-observation-fixture.mts';

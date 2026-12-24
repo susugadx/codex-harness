@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { batch, job, project, targetId } from './helpers/observation-work-fixture.mjs';
+import { batch, job, project, targetId } from './helpers/observation-work-fixture.mts';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeWorkRecords } from '../scripts/lib/work-observation.mjs';
 import { projectWorkBatch } from '../scripts/lib/work-evidence.mjs';
+import { field, present } from './helpers/team-observation-fixture.mts';
+import type { Turn } from './helpers/work-evidence-fixture.mts';
 
-function comparisonJob(match, arm) {
+function comparisonJob(match: string, arm: string) {
   const row = job(match + arm, { reviewMode: 'two-source' });
   row.attempts[0].effort = arm === 'A' ? 'xhigh' : 'high';
   return { ...row, match: sha256(match), arm, interventions: 0, transcriptions: 0,
@@ -14,10 +16,13 @@ function comparisonJob(match, arm) {
 }
 
 const twoPairs = () => ['pair1', 'pair2'].flatMap(match => ['A', 'B'].map(arm => comparisonJob(match, arm)));
-const compare = jobs => observeWorkRecords({ ...batch, jobs,
-  comparison: { base: 'A', candidate: 'B', minPairs: 2, followupMs: 1000 } });
+const compare = (jobs: ReturnType<typeof twoPairs>) => {
+  const report = observeWorkRecords({ ...batch, jobs,
+    comparison: { base: 'A', candidate: 'B', minPairs: 2, followupMs: 1000 } });
+  return { ...report, comparison: present(report.comparison) };
+};
 
-function localTrial(workId, effort, id = 'local', started = 21) {
+function localTrial(workId: string, effort: string | null, id = 'local', started = 21) {
   return { id, role: 'local-review', targetId, started, ended: started + 6, state: 'completed',
     model: 'gpt-6.2-sol', effort, speed: 'standard', verified: true, modelEvidence: sha256(workId + id),
     usage: { scope: 'exclusive', source: 'codex-turn', mode: 'events', complete: true,
@@ -37,9 +42,9 @@ test('日常の傾向はローカルの保存強度で分け、親の強度や�
   for (const cohort of trends.cohorts) {
     const { workKeys } = cohort.byParent['gpt-6.2-sol/high/standard'];
     assert.equal(workKeys.length, 1);
-    const { localReview } = works.find(w => w.key === workKeys[0]);
+    const { localReview } = present(works.find(w => w.key === workKeys[0]));
     assert.equal(localReview.effort, cohort.localReviewEffort);
-    assert.deepEqual(localReview.trials.map(t => t.effort).sort(), settings[cohort.localReviewEffort]);
+    assert.deepEqual(localReview.trials.map(t => t.effort).sort(), field(settings, cohort.localReviewEffort));
   }
 });
 
@@ -47,7 +52,7 @@ test('受入までの試行が欠けた仕事を残りの強度で確定せず�
   const row = job('partial', { reviewMode: 'two-source' });
   const high = { targetId, session: 'saved', turn: 'first', model: 'gpt-6.2-sol', effort: 'high', started: 12, exit: 0 };
   const low = { ...high, turn: 'second', effort: 'low', started: 22, ended: 28 };
-  function view(...turns) {
+  function view(...turns: Turn[]) {
     const versions = turns.map(local => ({ targetId, local }));
     const { input } = projectWorkBatch(batch, [{ job: row,
       checked: { project, workId: row.workId, verified: true, versions } }]);
@@ -57,7 +62,7 @@ test('受入までの試行が欠けた仕事を残りの強度で確定せず�
   assert.equal(partial.trends.cohorts[0].localReviewEffort, 'unknown');
   assert.equal(partial.works[0].localReview.inventoryComplete, false);
   assert.equal(partial.works[0].localReview.effort, 'unknown');
-  assert.equal(partial.works[0].trials.find(t => t.role === 'local-review').effort, 'low');
+  assert.equal(partial.works[0].trials.find(t => t.role === 'local-review')?.effort, 'low');
   assert.equal(partial.stages['local-review'].elapsedObservedMs, 6);
   assert.equal(view({ ...high, ended: 20 }, low).trends.cohorts[0].localReviewEffort, 'mixed');
   assert.equal(view(low).trends.cohorts[0].localReviewEffort, 'low');
@@ -69,11 +74,11 @@ test('受入までの強度は前期の試行キーまでたどれ、当期の�
   const row = job('history', { reviewMode: 'two-source' });
   row.external = [localTrial(row.workId, 'high', 'first', 12), localTrial(row.workId, 'low', 'next'),
     localTrial(row.workId, 'low', 'after', 40)];
-  const report = (start, end) => observeWorkRecords({ ...batch, period: { start, end }, jobs: [row] });
+  const report = (start: number, end: number) => observeWorkRecords({ ...batch, period: { start, end }, jobs: [row] });
   const previous = report(10, 20).works[0];
   const { works: [current], trends } = report(20, 60);
-  const evidence = (work, start) => {
-    const { key, model, effort } = work.trials.find(t => t.role === 'local-review' && t.started === start);
+  const evidence = (work: typeof current, start: number) => {
+    const { key, model, effort } = present(work.trials.find(t => t.role === 'local-review' && t.started === start));
     return { key, model, effort };
   };
   const first = evidence(previous, 12), next = evidence(current, 21);
@@ -82,7 +87,7 @@ test('受入までの強度は前期の試行キーまでたどれ、当期の�
   assert.equal(current.localReview.effort, 'mixed');
   assert.deepEqual(new Set(current.localReview.trials), new Set([first, next]));
   assert.equal(trends.cohorts[0].localReviewEffort, current.localReview.effort);
-  assert.equal(current.usage.total.total, 12);
+  assert.equal(current.usage.total?.total, 12);
   assert.equal(current.stages['local-review'].elapsedInPeriodMs, 12);
   assert.equal(evidence(current, 40).effort, 'low');
 });
@@ -100,21 +105,22 @@ test('受入確認前は申告後の期間内試行も含め、確認後だけ�
 });
 
 test('期間開始時の終端は強度に含め、前期の時間や利用量を繰り越さない', () => {
-  for (const state of ['failed', 'stopped', 'completed']) {
+  for (const state of ['failed', 'stopped', 'completed'] as const) {
     const row = job('cutoff', { reviewMode: 'two-source' });
     delete row.acceptedAt;
     const prior = { ...localTrial(row.workId, 'high'), state };
     row.external = [prior];
-    const period = start => observeWorkRecords({ ...batch, period: { start, end: 60 }, jobs: [row] });
+    const period = (start: number) => observeWorkRecords({ ...batch, period: { start, end: 60 }, jobs: [row] });
     const atEnd = period(prior.ended);
     const stage = atEnd.stages['local-review'];
     assert.equal(atEnd.trends.cohorts[0].localReviewEffort, 'high');
     const previous = observeWorkRecords({ ...batch, period: { start: 10, end: prior.ended }, jobs: [row] });
     const saved = previous.works[0].trials.find(t => t.role === 'local-review');
+    assert.ok(saved);
     assert.deepEqual(atEnd.works[0].localReview.trials, [{ key: saved.key, model: saved.model, effort: saved.effort }]);
     if (state !== 'completed') assert.equal(stage[state], 1);
     assert.equal(stage.elapsedInPeriodMs, 0);
-    assert.equal(atEnd.usage.total.total, 0);
+    assert.equal(atEnd.usage.total?.total, 0);
     row.external.push(localTrial(row.workId, 'low', 'retry', 40));
     assert.equal(period(prior.ended).trends.cohorts[0].localReviewEffort, 'mixed');
     assert.equal(period(prior.ended + 1).trends.cohorts[0].localReviewEffort, 'low');
@@ -125,7 +131,7 @@ test('期首と期末の再試行で終端・観測時間・イベントと強�
   const row = job('retry', { reviewMode: 'two-source' });
   delete row.acceptedAt;
   const low = localTrial(row.workId, 'low', 'retry', 40);
-  for (const state of ['failed', 'stopped']) {
+  for (const state of ['failed', 'stopped'] as const) {
     for (const [started, ended, terminations, elapsed, tokens, effort] of [
       [21, 26, 0, 6, 6, 'low'],
       [21, 27, 1, 6, 6, 'mixed'],
@@ -133,7 +139,7 @@ test('期首と期末の再試行で終端・観測時間・イベントと強�
       [27, 27, 1, 6, 12, 'mixed'],
       [54, 60, 0, 12, 12, 'mixed'],
       [60, 60, 0, 6, 6, 'low'],
-    ]) {
+    ] as const) {
       const high = { ...localTrial(row.workId, 'high', 'first', started), ended, state };
       high.usage.rows[0].at = started;
       row.external = [low, high];
@@ -143,8 +149,8 @@ test('期首と期末の再試行で終端・観測時間・イベントと強�
       assert.deepEqual(work.stages['local-review'], stage);
       assert.equal(stage[state], terminations);
       assert.equal(stage.elapsedInPeriodMs, elapsed);
-      assert.equal(work.usage.total.total, tokens);
-      assert.equal(report.usage.total.total, tokens);
+      assert.equal(work.usage.total?.total, tokens);
+      assert.equal(report.usage.total?.total, tokens);
       assert.equal(work.localReview.effort, effort);
       assert.equal(report.trends.cohorts[0].localReviewEffort, effort);
     }
@@ -152,7 +158,7 @@ test('期首と期末の再試行で終端・観測時間・イベントと強�
 });
 
 test('High 同士と Low 同士の比較を維持し、対の内外や仕事内で混在する強度を合算しない', () => {
-  const measure = efforts => {
+  const measure = (efforts: readonly (readonly string[])[]) => {
     const jobs = twoPairs();
     jobs.forEach((row, i) => {
       row.external = efforts[i].map((effort, n) => localTrial(row.workId, effort, 'local' + n));
@@ -160,11 +166,11 @@ test('High 同士と Low 同士の比較を維持し、対の内外や仕事内�
     jobs[1].quality.regressions = 1;
     return compare(jobs);
   };
-  const high = ['high'], low = ['low'], absent = [];
+  const high = ['high'], low = ['low'], absent: string[] = [];
   for (const setting of [high, low, absent]) {
-    const report = measure(Array(4).fill(setting));
+    const report = measure(Array<string[]>(4).fill(setting));
     assert.equal(report.comparison.matched, 2);
-    assert.equal(report.comparison.overall.reduction, 0);
+    assert.equal(report.comparison.overall?.reduction, 0);
     assert.ok(report.candidate?.key);
   }
   const mixed = ['low', 'high'];
@@ -172,34 +178,34 @@ test('High 同士と Low 同士の比較を維持し、対の内外や仕事内�
     [[high, low, low, low], 1], [[high, high, low, low], 0], [[mixed, mixed, mixed, mixed], 2],
     [[mixed, mixed.toReversed(), high, high], 1],
     [[absent, absent, low, low], 0], [[high, high, absent, absent], 0], [[absent, high, low, low], 1],
-  ]) {
+  ] as const) {
     const { comparison, candidate } = measure(settings);
     assert.equal(comparison.matched, 2 - mismatches);
     assert.equal(comparison.unmatched, 2 * mismatches);
     assert.equal(comparison.settingsMismatch, mismatches);
-    assert.equal(comparison.overall.base.measured, 2);
+    assert.equal(comparison.overall?.base.measured, 2);
     assert.equal(comparison.adverseEvidence.length, 2);
     assert.equal(comparison.overallReason, 'different-metered-settings');
-    assert.equal(comparison.overall.reduction, null);
+    assert.equal(comparison.overall?.reduction, null);
     assert.equal(comparison.byModel['gpt-6.2-sol'].reduction, null);
     assert.equal(comparison.regressionsPresent, true);
     assert.equal(candidate, null);
   }
-  assert.equal(measure(Array(4).fill(['medium'])).comparison.matched, 0);
+  assert.equal(measure(Array<string[]>(4).fill(['medium'])).comparison.matched, 0);
 });
 
 test('速度欠測でも既知の強度差と確認済みの試行の有無を残し、欠測から差を推定しない', () => {
   for (const [left, right, complete, mismatches] of [
     [['high'], ['low'], true, 1], [['low'], ['high'], false, 1], [['low', 'high'], ['low'], true, 1],
     [['low'], ['low'], true, 0], [[null], ['low'], true, 0], [[], ['low'], true, 1], [[], ['low'], false, 0],
-  ]) {
+  ] as const) {
     const jobs = twoPairs();
     for (const [index, settings] of [left, right].entries()) {
       const row = jobs[index];
       row.external = settings.map((effort, i) => localTrial(row.workId, effort, 'local' + i));
     }
     jobs[0].inventoryComplete = complete;
-    delete jobs[1].external[0].speed;
+    delete present(jobs[1].external)[0].speed;
     const { comparison } = compare(jobs);
     assert.equal(comparison.settingsMismatch, mismatches);
     assert.equal(comparison.matched, 1);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runObservation } from './helpers/observation-cli.mjs';
+import { runObservation } from './helpers/observation-cli.mts';
 import { ledgerRecord, list } from '../scripts/lib/work-trials.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { observeWorkRecords } from '../scripts/lib/work-observation.mjs';

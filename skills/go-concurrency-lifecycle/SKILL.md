@@ -24,7 +24,7 @@ description: Go の goroutine、channel、context、タイマー、バックグ�
 
 - cancellation / cleanup owner が決まらない場合は実装を続けない。
 - race 回避のために global lock、buffered channel、sleep、retry loop を足すだけになりそうな場合は design に戻る。
-- 既存の失敗に見えても同じ入力と停止順で旧版と比べる。実装範囲の回帰は原因から直して再検証し、既存問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
+- 既存の失敗に見えても同じ入力と停止順で旧版と比べる。今回の回帰と修正を依頼された既存問題は原因から直して再検証する。範囲外の問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
 - goroutine / stream / background task の lifecycle が user-visible behavior、provider runtime behavior、state lifecycle に波及する場合は `shared-contract-change` として扱う。
 - test を安定させるためだけに production sleep / timeout / hook を増やしそうな場合は中断して test boundary を見直す。
 

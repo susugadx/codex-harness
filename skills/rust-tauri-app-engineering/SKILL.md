@@ -131,7 +131,7 @@ external input が filesystem、network、process、path、environment に届く
 
 実装が既存の外部 tool、CLI、automation、platform API の責務を app 内に再実装し始めた場合は止まる。
 
-複製している責務を報告し、thin adapter、handoff、または既存 integration を使う設計を提案する。
+複製している責務を報告し、thin adapter、handoff、または既存 integration を使う設計を提案する。統括が方針を決めたら、その判断と許可の範囲で実装を続ける。
 
 ## 完了チェック
 

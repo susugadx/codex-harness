@@ -235,7 +235,7 @@ const edits = checkEditTarget(dir, workId, root, scope, base) // 今回検査す
 
 Windows では仕事ごとの台帳と別に[容量の予約](space.md)を全案件で共有する。仕事開始時の `check`、試行に結ぶ `start`、復帰時の `status` と `resume`、大容量操作直前の `before`、停止確認後の `end` を使う。試行回収後の検査も対象。終了前に解放漏れや不明な中断を `outstanding` に含める。技術完了で整理を自動承認しない。
 
-[実行例と異常系](../tests/work.test.mjs) を参照。Node.js 26 LTS（既存の Node.js 22 も利用可）からハーネスの scripts/lib を import する。Windows の Git は標準の Program Files 配下を使用する。
+[実行例と異常系](../tests/work.test.mts) を参照。Node.js 26 LTS（既存の Node.js 22 も利用可）からハーネスの scripts/lib を import する。Windows の Git は標準の Program Files 配下を使用する。
 
 - 親専用の Git 外の絶対パスで初回だけ `createLedger` を使う。通常の再開は `resumeLedger(directory, workId, change)`。GitHub は[編集前の予約と回収](#編集前の予約と回収)に従う。[案件で4経路が必須なら four-source、再開なら保存方式](review-evidence.md)を使う。予算も同じオプションに指定する。既存 API の方式省略は4経路なので混同しない。reserve で一意の試行 id、担当 agent、役 role、仕事の単位 task、完了済みの依存試行 dependsOn を渡す。編集は `reserveEdit` に checkout と writes も宣言する。並列数は newWork の parallel で調整する。4経路での QA と独立レビューは各役の既定 task で全体を確認し、追加の担当に固有の task を指定する。追加の独立レビュー担当も役定義どおり全差分と直接の利用側を確認したうえで、担当ごとに異常系や権限など指定の観点を深掘りする。特定箇所だけの調査は explorer に任せ、独立検査の証拠に算入しない。回数を明示的に制限した場合だけ、予約で失効する検査と全体検査の残り枠を照合する。同じ対象の失敗・停止には利用可能な障害再試行枠を見込む。実際に infra-retry を使うのは障害復旧の証拠がある場合に限る。実装・調査では明示した対象と依存する検査の対象をそれぞれ維持し、対象の変更や取り外しは修正として扱う。後発の失敗や他の作業による障害枠の消費で不足したら合格にせず停止する。追加は initial、再検査は同じ役・task の先行試行と新しい進捗証拠を伴う fix とする。全員を別人とし、追加分も最新の応答が必要。台帳で管理する仕事は予約後に起動し、回収後に settle（編集は `settleEdit`）する。再試行では元の task を維持し、変更根拠の SHA-256 を progress に渡す。
 - completed は応答の回収を示す。所見は親が別に管理し、reserve の計算は試行の状態と依存に限る。明示上限がある場合、追加の分担を予約する前に親が未解決所見・未回収分を確認する。修正や再検査が必要な対象への追加は保留し、修正後の全体・既存分担の再検査を優先する。例えばレビュー2枠で初回に重大所見があれば、残る1枠は修正後の全体レビューに使う。上限内で必要な検査を揃えられなければ停止し、不足を報告する。

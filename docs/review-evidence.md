@@ -220,6 +220,6 @@ Windows では同一ユーザーの非昇格の外部 PowerShell 7 で同じ信�
 
 ### GitHub を使わない案件と旧形式との互換性
 
-`reviews` を省略した[従来の呼び出し](../tests/work.test.mjs)と台帳は維持する。旧形式の `findingSummary` は最新試行の QA・独立だけを集計する。所見参照は `{ workId, targetId, attemptId, number }`（原文順、1始まり）。[処置と追補](#処置と追補)のうち反証・見送り・受容・重複と、major の非ブロッカー判断や受容に必要な独立確認を適用する。ローカルを含む外部結果・過去所見は親が別途照合する。
+`reviews` を省略した[従来の呼び出し](../tests/work.test.mts)と台帳は維持する。旧形式の `findingSummary` は最新試行の QA・独立だけを集計する。所見参照は `{ workId, targetId, attemptId, number }`（原文順、1始まり）。[処置と追補](#処置と追補)のうち反証・見送り・受容・重複と、major の非ブロッカー判断や受容に必要な独立確認を適用する。ローカルを含む外部結果・過去所見は親が別途照合する。
 
 `findingDispositions` の省略は既存 API の互換用に限る。major で停止し minor の処置を検査しないため、日常手順には使わない。正式な新規 GitHub 案件は `createLedger` で `editBase` を固定する。この台帳では4経路でも `reviews` の省略で旧判定に切り替わらず、最新 HEAD の対応・ローカルと Cloud・必須 CI の証拠不足を保留する。旧 GitHub 台帳を正式に受け入れる場合も `reviews` を渡して照合する。

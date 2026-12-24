@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { archiveCommand } from '../scripts/lib/agent-archive.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { finish, readLedger, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
+import { ledgerRecord, list } from '../scripts/lib/work-trials.mjs';
 import { externalReviews } from './helpers/review-input.mjs';
 import { setup } from './helpers/space.mjs';
 
@@ -19,9 +20,12 @@ const before = {
 };
 const after = { ...before, proof: sha256('after'), mcp: 3, committedBytes: 4000, privateResidentBytes: 3010 };
 const operation = { child, outcome: 'archived', proof: sha256('result') };
-// 未移行の reserve が受け取る省略可能な引数を明示する。
-const noEdit = { checkout: undefined, progress: undefined, targetId: undefined, artifactWorktree: undefined,
-  editRoot: undefined, takeover: undefined, design: undefined };
+
+function readAttempts(dir: string) {
+  const work = readLedger(dir);
+  assert.ok(work && list(work.attempts));
+  return work.attempts;
+}
 
 function fixture(t: TestContext, host = setup(t), workId = 'Example', running = false) {
   const task = host.job(workId);
@@ -29,9 +33,9 @@ function fixture(t: TestContext, host = setup(t), workId = 'Example', running = 
   const { root, home } = host;
   const { dir } = task;
   const key = { workId, attempt: 'dev', parent, child };
-  const match = { ...key, role: 'worker', agent: 'developer', kind: 'subagent' };
-  resumeLedger(dir, workId, (work: unknown) => {
-    reserve(work, { ...noEdit, id: key.attempt, role: match.role, agent: match.agent }, 4);
+  const match = { ...key, role: 'worker' as const, agent: 'developer', kind: 'subagent' };
+  resumeLedger(dir, workId, work => {
+    reserve(work, { id: key.attempt, role: match.role, agent: match.agent }, 4);
     if (!running) settle(work, key.attempt, 'completed', 5);
     return work;
   });
@@ -74,7 +78,7 @@ test('終了済み一件に承認と実測を結び、別仕事からも中断�
   assert.deepEqual(report.preserved, { history: true, review: true, otherWork: true });
   assert.equal(call('record', result(receipt)).reason, 'already-recorded');
   assert.equal(call('plan').reason, 'already-recorded');
-  assert.equal(readLedger(dir).attempts.length, 2);
+  assert.equal(readAttempts(dir).length, 2);
 });
 
 test('completed でも起動の一意性、公式機能、実行・書込終了、子・依存・再利用の確認が必要', t => {
@@ -123,7 +127,9 @@ test('終了判定と統合・受入、承認した対象、準備直前の仕�
 test('終了時の残件一覧を省略できる通常判定でも、整理には明示した空配列を求める', t => {
   const { call, dir, request, prepare } = fixture(t);
   const { outstanding, workDigest, ...rest } = request.evidence;
-  assert.equal(finish({ ...rest, work: readLedger(dir) }).status, '技術完了・受け入れ待ち');
+  const work = readLedger(dir);
+  assert.ok(work);
+  assert.equal(finish({ ...rest, work }).status, '技術完了・受け入れ待ち');
   const missing = { ...rest, workDigest };
   const valid = prepare(call('plan').plan);
   assert.equal(call('plan', { ...request, evidence: missing }).reason, 'finish-required');
@@ -175,15 +181,17 @@ test('欠測、影響、応答不明、取り消しでは減少しても成功�
   for (const outcome of ['cancelled', 'unknown', 'failed', 'archived']) {
     const { call, prepare, dir, key, result } = fixture(t);
     const { receipt } = call('prepare', prepare(call('plan').plan));
-    const resume = () => resumeLedger(dir, key.workId, (work: unknown) => {
-      reserve(work, { ...noEdit, id: 'next', task: 'next', role: 'parent', agent: 'lead' }, 6);
+    const resume = () => resumeLedger(dir, key.workId, work => {
+      reserve(work, { id: 'next', task: 'next', role: 'parent', agent: 'lead' }, 6);
       return work;
     });
     if (outcome === 'archived') resume();
     const report = call('record', { ...result(receipt), operation: { ...operation, outcome } });
     assert.equal(report.verified, false);
     if (outcome !== 'archived') resume();
-    assert.equal(readLedger(dir).attempts.at(-1).state, 'running');
+    const last = readAttempts(dir).at(-1);
+    assert.ok(ledgerRecord(last));
+    assert.equal(last.state, 'running');
   }
 });
 

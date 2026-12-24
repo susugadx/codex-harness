@@ -513,7 +513,7 @@
     {
       "kind": "skill",
       "id": "package-boundary-refactor",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -569,7 +569,7 @@
     {
       "kind": "skill",
       "id": "rust-tauri-app-engineering",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md",
         "agents/openai.yaml"

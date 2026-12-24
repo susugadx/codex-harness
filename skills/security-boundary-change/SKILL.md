@@ -20,7 +20,7 @@ description: external input が file / network / process / provider / MCP / envi
 - secrets / env / provider request payload を log に漏らさない。
 - prompt / log / UI preview / handoff JSON に出る external input は、出力 owner の手前で redaction / sanitization owner を通す。
 - redaction / masking を prompt、UI、adapter、caller ごとの場当たり処理に散らさない。
-- final output response / preview / handoff / prompt の serializer は raw DTO を直接受け取らない。raw 型、normalized domain 型、sanitized output 型を分け、最終 sink は sanitized 型または validate 済み constrained value だけを serialize する。
+- final output response / preview / handoff / prompt の serializer は raw DTO を直接受け取らない。raw 型、normalized domain 型、sanitized output 型を分け、最終表示・外部出力では sanitized 型または validate 済み constrained value だけを serialize する。
 - tests は許可ケースだけでなく拒否ケースを含める。
 
 ## Stop conditions
@@ -28,7 +28,7 @@ description: external input が file / network / process / provider / MCP / envi
 - security boundary の owner が決まらない場合は実装を続けない。
 - allowlist / denylist / validation を caller ごとに重複させる必要が出た場合は boundary design に戻る。
 - URL / path / subprocess / provider request の validation が既存 behavior を変える場合は `shared-contract-change` として扱う。
-- 既存の失敗に見えても安全に再現できる同じ入力で旧版と比べる。実装範囲の回帰は原因から直して再検証し、既存問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
+- 既存の失敗に見えても安全に再現できる同じ入力で旧版と比べる。今回の回帰と修正を依頼された既存問題は原因から直して再検証する。範囲外の問題や未確認の差は根拠と影響を親に返す。停止条件を守り、許可内の作業は続ける。
 - 安全確認できない外部 fetch / file access / process execution を追加しない。
 
 ## 適用するケース
@@ -84,6 +84,7 @@ description: external input が file / network / process / provider / MCP / envi
 
 ### 3.5 Output / redaction design
 
+- 原文の保存が許可され、原文一致が必要なローカル照合用データには表示用の加工を加えない。保存・送信の権限は広げず、外部出力やログには各出力先の許可条件とマスキング規則を適用する。
 - prompt / log / UI preview / handoff JSON に出るすべての external input field を列挙する。
 - output sink の実装と serializer から、実際に出力される string field を inventory する。domain model 側の想定 list だけで完了扱いしない。
 - 各 emitted field を `raw external` / `sanitized` / `validated-constrained` / `generated` / `not emitted` に分類する。分類できない raw string が final sink に残る場合は修正を完了扱いしない。

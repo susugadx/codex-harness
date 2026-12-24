@@ -11,15 +11,14 @@ description: 責務と依存関係を調べて方針が決まった Go パッケ
 
 ## Hard rules
 
-- 挙動変更禁止。
+- 分割・移動では挙動を保つ。
 - 新機能追加禁止。
-- 移動前からある不具合は、根拠と影響を報告する。
+- 修正も依頼された既存不具合は別工程で直して再検証する。
 - unrelated cleanup 禁止。
 - package split と仕様修正を混ぜない。
 - export を増やして解決しない。必要な export は理由を書く。
 - split / move が必要と判断済みの場合、file 数や import 更新が多いことだけを理由に中止しない。
 - 公開済みの import パスやシンボルを使う利用側がある場合は、互換窓口と削除できる条件を明記する。
-- 既存 public API / config / serialization / user-visible behavior を変える必要が出た場合は中断し、`shared-contract-change` として扱う。
 - import cycle 回避だけの薄い wrapper / interface を増やさない。
 - `utils` / `helpers` / `common` に domain policy を逃がさない。
 - 既存 tests を弱めない。
@@ -28,8 +27,8 @@ description: 責務と依存関係を調べて方針が決まった Go パッケ
 
 - import cycle を避けるために export / interface / wrapper が増えそうな場合は、実装を続けず boundary design に戻る。
 - 必要な export が増えすぎ、package split よりも public contract が広がる場合は、実装を続けず file split / owner relocation / design 見直しに戻る。
-- 挙動差やテスト失敗を見つけたら、移動前後に同じ入力を通す。移動が生んだ回帰は今回の変更で直し、旧入口も含めて再検証する。以前からの失敗は根拠と影響を報告する。
-- 既存 public API / config / serialization / user-visible behavior を変える必要が出た場合は中断し、`shared-contract-change` として扱う。
+- 挙動差やテスト失敗を見つけたら、移動前後に同じ入力を通す。移動が生んだ回帰は今回の変更で直し、旧入口も含めて再検証する。既存の失敗は根拠と影響を親に返し、依頼された修正は別工程で進める。
+- 分割・移動に既存 public API / config / serialization / user-visible behavior の変更が必要なら移動を中断し、`shared-contract-change` として扱う。
 
 ## 適用するケース
 

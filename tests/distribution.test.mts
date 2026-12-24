@@ -15,6 +15,7 @@ test('production manifest inventories 31 skills, policy, five roles and their pr
   assert.equal(manifest.version, '0.6.0');
   for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author', 'issue-driven-development',
     'go-concurrency-lifecycle', 'go-state-lifecycle-change', 'preparatory-refactor',
+    'package-boundary-refactor', 'rust-tauri-app-engineering',
     'security-boundary-change', 'shared-contract-change',
     'post-implementation-impact-recovery', 'post-implementation-refactor', 'skill-evaluation', 'strict-diff-review',
     'test-boundary-refactor', 'test-coverage-improvement'])

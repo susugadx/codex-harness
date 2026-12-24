@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { observeWorkRecords } from '../scripts/lib/work-observation.mjs';
-import { workId, targetId, prior, role, trial, saved, job, projectWork, batch, token, review } from './helpers/work-evidence-fixture.mjs';
+import { type Version, workId, targetId, prior, role, trial, saved, job, projectWork, batch, token, review } from './helpers/work-evidence-fixture.mts';
 
 test('E1 durations and role totals do not create events or fabricate a local trial window', () => {
   const version = { version: 1, targetId, regular: { targetId, started: 11, ended: 18 },
@@ -14,8 +14,8 @@ test('E1 durations and role totals do not create events or fabricate a local tri
   assert.equal(projectWork({ versions: [version], metrics }, { ...job, inventoryComplete: true }).job.inventoryComplete, false);
   assert.equal(snapshot.checks[0].regularMs, 7);
   assert.equal(snapshot.checks[0].localOverlap, 0.005);
-  assert.equal(snapshot.turns[0].measured.uncachedInput, 8);
-  assert.equal(snapshot.turns[1].measured.uncachedInput, null);
+  assert.equal(snapshot.turns[0].measured?.uncachedInput, 8);
+  assert.equal(snapshot.turns[1].measured?.uncachedInput, null);
   assert.equal(snapshot.turns[0].counterEnd, 1000);
   assert.equal(snapshot.inspections, null);
   assert.equal(entry.external, undefined);
@@ -25,7 +25,7 @@ test('E1 durations and role totals do not create events or fabricate a local tri
     turnUsage: { records: [token('local')], scope: 'exclusive' } });
   const report = observeWorkRecords(batch(local.job));
   assert.equal(report.stages['local-review'].starts, 1);
-  assert.equal(report.usage.observed.total, 24);
+  assert.equal(report.usage.observed?.total, 24);
   assert.equal(report.usage.total, null);
   metrics.checks[0].version = 2;
   assert.throws(read, /conflicting/);
@@ -51,14 +51,14 @@ test('a regular test failure on a verified target is observable before the first
   const versions = [{ targetId, regular: { targetId, started: 10, ended: 20 } }];
   const quality = { workId, targetId, requiredChecks: 'failed' };
   const data = projectWork({ versions, quality }, original);
-  assert.equal(data.job.quality.requiredChecks, 'failed');
+  assert.equal(data.job.quality?.requiredChecks, 'failed');
   assert.equal(data.job.acceptedAt, undefined);
   assert.throws(() => projectWork({ versions, quality: { ...quality, targetId: prior } }, original), /conflicting/);
 });
 
 test('partial E1 checks preserve old regular windows and new measured turns', () => {
   const regular = { targetId: prior, started: 1, ended: 8 };
-  const versions = [{ targetId: prior, version: 1, regular }, { targetId, version: 2, qa: saved }];
+  const versions: Version[] = [{ targetId: prior, version: 1, regular }, { targetId, version: 2, qa: saved }];
   const metrics = { versions: 1, checks: [{ version: 2, nodeSeconds: 2 }], roles: { qa2: { seconds: 4 } } };
   const read = () => projectWork({ versions, metrics }).snapshot;
   const result = read();
@@ -75,7 +75,7 @@ test('an E1 number supplements a matching regular check in either order', () => 
   const old = { targetId, regular: { targetId, started: 10, ended: 30 } };
   const current = { ...old, version: 1 };
   const metrics = { versions: 1, checks: [{ version: 1, nodeSeconds: 0.01 }], roles: {} };
-  const read = (...versions) => projectWork({ versions, metrics }).snapshot;
+  const read = (...versions: Version[]) => projectWork({ versions, metrics }).snapshot;
   assert.deepEqual(read(old, current), read(current));
   assert.deepEqual(read(current, old), read(current));
   assert.equal(read({ targetId, regular: { ...old.regular, started: 9 } }, current).checks.length, 2);
@@ -85,7 +85,7 @@ test('an E1 number supplements a matching regular check in either order', () => 
 test('an E1 measurement row repeated for the same version is one observation', () => {
   const row = { version: 1, nodeSeconds: 1, localOverlap: 0 };
   const versions = [{ targetId, version: 1 }];
-  const read = (...extra) => projectWork({ versions,
+  const read = (...extra: (typeof row)[]) => projectWork({ versions,
     metrics: { versions: 1, checks: [row, ...extra], roles: {} } }).snapshot;
   assert.deepEqual(read({ ...row }), read());
   for (const changed of [{ nodeSeconds: 0 }, { localOverlap: 1 }, { version: 2 }])

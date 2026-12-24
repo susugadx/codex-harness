@@ -20,21 +20,23 @@ test('baseline provenance compares committed declared paths and distinguishes un
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
   env.GIT_CONFIG_NOSYSTEM = '1';
-  const git = (...args) => execFileSync(gitExe, args, { cwd: root, env, encoding: 'utf8' }).trim();
-  const put = (name, text) => {
+  const git = (...args: string[]) => execFileSync(gitExe, args, { cwd: root, env, encoding: 'utf8' }).trim();
+  const put = (name: string, text: string) => {
     const file = path.join(root, name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, text);
   };
-  const commit = message => {
+  const commit = (message: string) => {
     git('add', '--all');
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
-  const check = (target, extraEnv = {}) => {
+  const check = (target: string, extraEnv: NodeJS.ProcessEnv = {}) => {
     const run = spawnSync(process.execPath, [script, target], { cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8' });
     assert.equal(run.error, undefined);
-    return [run.status, JSON.parse(run.stdout)];
+    const reply: unknown = JSON.parse(run.stdout);
+    assert.ok(reply !== null && typeof reply === 'object' && 'status' in reply);
+    return [run.status, reply] as const;
   };
   const file = 'skills/sample/references/example.md';
   git('init', '-q', '--object-format=sha1', '--template=');
@@ -57,15 +59,18 @@ test('baseline provenance compares committed declared paths and distinguishes un
   const normal = commit('normal');
   put(file, 'changed\n');
   const [matchedExit, matched] = check(normal, { GIT_DIR: path.join(root, 'missing') });
+  assert.ok('checkedFiles' in matched && 'differences' in matched);
   assert.deepEqual([matchedExit, matched.status, matched.checkedFiles, matched.differences], [0, 'matched', 1, []]);
 
   const changed = commit('changed');
   const [mismatchExit, mismatch] = check(changed);
+  assert.ok('differences' in mismatch);
   assert.deepEqual([mismatchExit, mismatch.status, mismatch.differences], [1, 'mismatch', [file]]);
 
   manifest.artifacts.shift();
   saveManifest();
   const [separateOriginExit, separateOrigin] = check(commit('other origin only'));
+  assert.ok('checkedFiles' in separateOrigin);
   assert.deepEqual([separateOriginExit, separateOrigin.status, separateOrigin.checkedFiles], [0, 'matched', 0]);
 
   const artifacts = manifest.artifacts;
@@ -79,12 +84,10 @@ test('baseline provenance compares committed declared paths and distinguishes un
   assert.deepEqual(check(commit('undefined origin')), [2, { status: 'unverified' }]);
 
   manifest.artifacts[0].origin = 'harnessRelease';
-  const releaseFiles = manifest.artifacts[0].files;
-  delete manifest.artifacts[0].files;
-  saveManifest();
+  const { sourceRoot, origin } = manifest.artifacts[0];
+  put('distribution/manifest.json', '\uFEFF' + JSON.stringify({ ...manifest, artifacts: [{ sourceRoot, origin }] }));
   assert.deepEqual(check(commit('missing release file list')), [2, { status: 'unverified' }]);
 
-  manifest.artifacts[0].files = releaseFiles;
   manifest.origins.harnessBaseline.revision = '1'.repeat(40);
   saveManifest();
   assert.deepEqual(check(commit('unavailable')), [2, { status: 'unverified' }]);
@@ -97,6 +100,7 @@ test('baseline provenance compares committed declared paths and distinguishes un
   git('add', '--', 'distribution/manifest.json');
   git('commit', '-qm', 'declare the same gitlink');
   const [gitlinkExit, gitlink] = check(git('rev-parse', 'HEAD'));
+  assert.ok('differences' in gitlink);
   assert.deepEqual([gitlinkExit, gitlink.status, gitlink.differences], [1, 'mismatch', ['skills/sample/linked.md']]);
 
   const blob = git('rev-parse', baseline + ':' + file);

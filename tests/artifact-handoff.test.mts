@@ -5,24 +5,60 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gitExe, sha256 } from '../scripts/lib/target.mjs';
 import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 
 const script = fileURLToPath(new URL('../scripts/artifact-handoff.mjs', import.meta.url));
 
-function invokeHandoff(command, args, { cwd, input, nodeArgs = [], env = process.env }) {
+type Command = 'save' | 'retry' | 'candidates' | 'draft-grant';
+interface Invocation {
+  cwd?: string; input?: string | Buffer; nodeArgs?: string[]; env?: NodeJS.ProcessEnv;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function jsonObject(text: string) {
+  const value: unknown = JSON.parse(text);
+  assert.ok(isObject(value));
+  return value;
+}
+
+// 完全一致と非開示の検査には、項目を削らず受け取ったままの応答を使う。
+function savedFile({ json }: { json: { local?: unknown } }) {
+  const { local } = json;
+  assert.ok(isObject(local) && typeof local.file === 'string' && typeof local.sha256 === 'string');
+  return { file: local.file, sha256: local.sha256, bytes: local.bytes };
+}
+
+function registration({ json }: { json: { registration?: unknown } }) {
+  assert.ok(isObject(json.registration));
+  return json.registration;
+}
+
+function isCapture(value: object): value is { text: string; project: string } {
+  return 'text' in value && typeof value.text === 'string' && 'project' in value && typeof value.project === 'string';
+}
+
+function captured(file: string) {
+  const call = jsonObject(readFileSync(file, 'utf8'));
+  assert.ok(isCapture(call));
+  return call;
+}
+
+function invokeHandoff(command: Command, args: string[], { cwd, input, nodeArgs = [], env = process.env }: Invocation) {
   const result = spawnSync(process.execPath, [...nodeArgs, script, command, ...args], {
     cwd, input, env, encoding: 'utf8', timeout: 15000
   });
   assert.ifError(result.error);
   assert.notEqual(result.status, 73, 'local-only operation started registration');
   assert.equal(result.stderr, '');
-  return { status: result.status, json: JSON.parse(result.stdout), stdout: result.stdout };
+  return { status: result.status, json: jsonObject(result.stdout), stdout: result.stdout };
 }
 
-function fixture(t) {
+function fixture(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'handoff-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const ledger = path.join(root, 'private-ledger');
@@ -58,12 +94,13 @@ function fixture(t) {
     "console.log(JSON.stringify({ project_id: project, artifact_id: 'a-' + '1'.repeat(32), ...metadata, ...(cfg.mode === 'small-receipt' ? {} : { extra: text }) }));"
   ].join('\n');
   const capture = path.join(root, 'bridge-call.json');
-  const configure = mode => writeFileSync(config, JSON.stringify({ mode, repo, capture }));
+  const configure = (mode: 'reject' | 'lost' | 'wrong' | 'okay' | 'small-receipt' | 'timeout') =>
+    writeFileSync(config, JSON.stringify({ mode, repo, capture }));
   writeFileSync(path.join(repo, 'register-artifact'), bridgeSource);
-  function cli(command, args, { cwd = repo, ...options } = {}) {
+  function cli(command: Command, args: string[], { cwd = repo, ...options }: Invocation = {}) {
     return invokeHandoff(command, args, { cwd, ...options });
   }
-  function save(args, options) {
+  function save(args: string[], options: Invocation & { input: string | Buffer }) {
     return cli('save', [...args, '--sha256', sha256(options.input)], options);
   }
   return { root, repo, ledger, exe, config, capture, configure, identity, local, connection, cli, save };
@@ -78,18 +115,22 @@ test('saved bytes are also the Bridge input, with a constrained receipt and no t
   assert.deepEqual(result.json.registration, {
     status: 'registered', project_id: 'sample', artifact_id: 'a-' + '1'.repeat(32)
   });
-  const local = result.json.local;
+  const local = savedFile(result);
   assert.deepEqual(readFileSync(local.file), content);
   assert.equal(local.sha256, sha256(content));
   assert.equal(local.bytes, content.length);
-  const call = JSON.parse(readFileSync(f.capture));
+  const call = captured(f.capture);
   assert.deepEqual(Object.keys(call).sort(), ['attempt_id', 'format', 'kind', 'project', 'text', 'work_id']);
   assert.deepEqual(Buffer.from(call.text), content);
   assert.equal(call.project, 'sample');
   assert.ok(!result.stdout.includes('日本語'));
-  assert.equal(readLedger(f.ledger).attempts[0].artifactWorktree, f.repo);
-  assert.match(readLedger(f.ledger).attempts[0].artifactWorktreeId, /^[0-9a-f]{64}$/);
-  assert.equal(Object.hasOwn(readLedger(f.ledger).attempts[1], 'artifactWorktree'), false);
+  const attempts = readLedger(f.ledger)?.attempts;
+  assert.ok(Array.isArray(attempts));
+  const [trial, legacy]: unknown[] = attempts;
+  assert.ok(isObject(trial) && typeof trial.artifactWorktreeId === 'string' && isObject(legacy));
+  assert.equal(trial.artifactWorktree, f.repo);
+  assert.match(trial.artifactWorktreeId, /^[0-9a-f]{64}$/);
+  assert.equal(Object.hasOwn(legacy, 'artifactWorktree'), false);
 });
 
 test('Bridge refusal and wrong receipt preserve the local result, and retry uses that exact file', t => {
@@ -99,23 +140,23 @@ test('Bridge refusal and wrong receipt preserve the local result, and retry uses
   const failed = f.save([...f.local, ...f.connection], { input });
   assert.equal(failed.status, 2);
   assert.deepEqual(failed.json.registration, { status: 'failed', project_id: 'sample', reason: 'bridge_rejected', publication: 'rejected' });
-  assert.equal(readFileSync(failed.json.local.file, 'utf8'), input);
+  assert.equal(readFileSync(savedFile(failed).file, 'utf8'), input);
   assert.ok(!failed.stdout.includes('raw-child-output'));
   assert.ok(!failed.stdout.includes('published body'));
-  const args = [...f.local, ...f.connection, '--sha256', failed.json.local.sha256];
+  const args = [...f.local, ...f.connection, '--sha256', savedFile(failed).sha256];
   f.configure('wrong');
   const wrong = f.cli('retry', args);
   assert.equal(wrong.status, 2);
-  assert.equal(wrong.json.registration.reason, 'bridge_response_invalid');
-  assert.equal(wrong.json.registration.publication, 'unconfirmed');
+  assert.equal(registration(wrong).reason, 'bridge_response_invalid');
+  assert.equal(registration(wrong).publication, 'unconfirmed');
   f.configure('okay');
   const retry = f.cli('retry', args);
   assert.equal(retry.status, 0);
   assert.deepEqual(retry.json.local, failed.json.local);
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
   f.save([...f.local, ...f.connection], { input });
-  assert.equal(readdirSync(path.dirname(retry.json.local.file)).length, 1);
-  writeFileSync(retry.json.local.file, 'changed locally');
+  assert.equal(readdirSync(path.dirname(savedFile(retry).file)).length, 1);
+  writeFileSync(savedFile(retry).file, 'changed locally');
   rmSync(f.capture);
   assert.equal(f.cli('retry', args).json.error, 'saved_bytes_mismatch');
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
@@ -123,7 +164,7 @@ test('Bridge refusal and wrong receipt preserve the local result, and retry uses
 
 test('no registration options keeps the new artifact local and invalid inputs create no files', t => {
   const f = fixture(t);
-  const run = (args, input) => f.cli('save', args, { input });
+  const run = (args: string[], input: string | Buffer) => f.cli('save', args, { input });
   assert.equal(run(f.local, Buffer.alloc(32769, 'x')).json.error, 'text_too_large');
   assert.equal(run(f.local, Buffer.from([0x80])).json.error, 'invalid_utf8');
   assert.equal(run(f.local, 'hello\u0000').json.error, 'invalid_text');
@@ -137,14 +178,14 @@ test('no registration options keeps the new artifact local and invalid inputs cr
   assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
   const local = run(f.local, Buffer.alloc(32768, 'x'));
   assert.equal(local.status, 0);
-  assert.equal(local.json.registration.status, 'not_requested');
-  assert.equal(local.json.local.bytes, 32768);
+  assert.equal(registration(local).status, 'not_requested');
+  assert.equal(savedFile(local).bytes, 32768);
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
   const missing = f.save([...f.local, ...f.connection], { input: 'shareable input' });
   assert.equal(missing.status, 2);
-  assert.equal(missing.json.registration.reason, 'bridge_paths_unavailable');
-  assert.equal(missing.json.registration.publication, 'not_attempted');
-  assert.equal(readFileSync(missing.json.local.file, 'utf8'), 'shareable input');
+  assert.equal(registration(missing).reason, 'bridge_paths_unavailable');
+  assert.equal(registration(missing).publication, 'not_attempted');
+  assert.equal(readFileSync(savedFile(missing).file, 'utf8'), 'shareable input');
 });
 
 test('unbound or mismatched attempts and other worktree roots cannot register', t => {
@@ -155,7 +196,7 @@ test('unbound or mismatched attempts and other worktree roots cannot register', 
   execFileSync(gitExe, ['init', '-q'], { cwd: other, windowsHide: true });
   const local = [...f.local];
   local[local.indexOf('--attempt') + 1] = 'legacy';
-  for (const [cwd, options] of [[f.repo, local], [other, f.local]]) {
+  for (const [cwd, options] of [[f.repo, local], [other, f.local]] as const) {
     const result = f.save([...options, ...f.connection], { cwd, input: 'shareable text' });
     assert.equal(result.status, 1);
     assert.equal(result.json.error, 'artifact_attempt_worktree_mismatch');
@@ -167,7 +208,29 @@ test('unbound or mismatched attempts and other worktree roots cannot register', 
   assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
 });
 
-function candidateCli(t) {
+test('artifact lookup stops at the first matching attempt or unreadable row', t => {
+  const f = fixture(t);
+  const work = readLedger(f.ledger);
+  assert.ok(work && Array.isArray(work.attempts));
+  const [reserved]: unknown[] = work.attempts;
+  assert.ok(isObject(reserved));
+  function save(attempts: unknown[]) {
+    writeFileSync(path.join(f.ledger, 'work.json'), JSON.stringify({ ...work, attempts }));
+    return f.save(f.local, { input: 'trial order' });
+  }
+  const unreadable = save([null, reserved]);
+  assert.equal(unreadable.status, 1);
+  assert.deepEqual(unreadable.json, { error: 'artifact_operation_failed' });
+  const wrong = save([{ id: 'trial1' }, reserved]);
+  assert.equal(wrong.status, 1);
+  assert.deepEqual(wrong.json, { error: 'artifact_attempt_worktree_mismatch' });
+  assert.throws(() => readdirSync(path.join(f.ledger, 'artifacts')), { code: 'ENOENT' });
+  const saved = save([{ id: 'other' }, reserved, null]);
+  assert.equal(saved.status, 0, saved.stdout);
+  assert.equal(readFileSync(savedFile(saved).file, 'utf8'), 'trial order');
+});
+
+function candidateCli(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'handoff-candidates-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const preload = path.join(root, 'observe-registration.mjs');
@@ -181,12 +244,12 @@ function candidateCli(t) {
     "};",
     "syncBuiltinESMExports();"
   ].join('\n'));
-  const cli = (command, args) => invokeHandoff(command, ['--root', root, ...args], {
+  const cli = (command: Command, args: string[]) => invokeHandoff(command, ['--root', root, ...args], {
     cwd: root, nodeArgs: ['--import', pathToFileURL(preload).href]
   });
   return {
     root, candidates: () => cli('candidates', []),
-    draft: (file, id = 'past-doc') => cli('draft-grant',
+    draft: (file: string, id = 'past-doc') => cli('draft-grant',
       ['--file', file, '--id', id, '--work', 'job1', '--attempt', 'trial1', '--kind', 'handoff'])
   };
 }
@@ -216,6 +279,7 @@ test('candidate discovery bounds the result and reports truncation', t => {
 
   const result = candidates();
   assert.equal(result.status, 0);
+  assert.ok(Array.isArray(result.json.candidates));
   assert.equal(result.json.candidates.length, 100);
   assert.equal(result.json.truncated, true);
 });
@@ -252,7 +316,12 @@ test('past candidate discovery and approval drafts reject linked entries', t => 
   symlinkSync(records, path.join(root, 'alias'), 'junction');
   assert.equal(draft('records/chosen.md').status, 0);
   assert.equal(draft('alias/chosen.md').status, 1);
-  assert.deepEqual(candidates().json.candidates.map(candidate => candidate.file), ['records/chosen.md']);
+  const listed = candidates().json.candidates;
+  assert.ok(Array.isArray(listed));
+  assert.deepEqual(listed.map((candidate: unknown) => {
+    assert.ok(isObject(candidate));
+    return candidate.file;
+  }), ['records/chosen.md']);
 
   linkSync(file, path.join(root, 'hardlink.txt'));
   assert.equal(draft('hardlink.txt').status, 1);
@@ -285,30 +354,45 @@ test('interruption after publishing leaves a single-link result that retry can r
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
   const retried = f.cli('retry', [...f.local, ...f.connection]);
   assert.equal(retried.status, 0, retried.stdout);
-  assert.equal(retried.json.registration.status, 'registered');
-  assert.equal(lstatSync(retried.json.local.file).nlink, 1);
-  assert.equal(readFileSync(retried.json.local.file, 'utf8'), input);
+  assert.equal(registration(retried).status, 'registered');
+  assert.equal(lstatSync(savedFile(retried).file).nlink, 1);
+  assert.equal(readFileSync(savedFile(retried).file, 'utf8'), input);
 });
 
-function observeSaveChild(f, input, slot) {
-  return new Promise(resolve => {
-    const report = { slot, startedAt: null, endedAt: null, status: null, signal: null, errors: [], reply: 'missing' };
+interface SaveObservation {
+  report: {
+    slot: number; startedAt: string | null; endedAt: string | null;
+    status: number | null; signal: NodeJS.Signals | null;
+    errors: ('spawn' | 'child' | 'stdin' | 'stdout' | 'stderr')[];
+    reply: 'missing' | 'invalid' | 'artifact_operation_failed' | 'other-cli-error' | 'saved';
+  };
+  local?: { file: string; sha256: string };
+}
+
+function observeSaveChild(f: ReturnType<typeof fixture>, input: Buffer, slot: number) {
+  return new Promise<SaveObservation>(resolve => {
+    const report: SaveObservation['report'] = {
+      slot, startedAt: null, endedAt: null, status: null, signal: null, errors: [], reply: 'missing'
+    };
     let stdout = '';
-    function close(status, signal) {
-      Object.assign(report, { endedAt: new Date().toISOString(), status, signal });
+    function close(status: number | null, signal: NodeJS.Signals | null) {
+      report.endedAt = new Date().toISOString();
+      report.status = status;
+      report.signal = signal;
       let local;
       if (stdout.trim()) {
         report.reply = 'invalid';
         try {
-          const reply = JSON.parse(stdout);
-          if (reply?.error === 'artifact_operation_failed') {
+          const reply: unknown = JSON.parse(stdout);
+          if (isObject(reply) && reply.error === 'artifact_operation_failed') {
             // This public error groups internal exceptions whose cause is unknown to the caller.
             report.reply = 'artifact_operation_failed';
-          } else if (typeof reply?.error === 'string') {
+          } else if (isObject(reply) && typeof reply.error === 'string') {
             report.reply = 'other-cli-error';
-          } else if (typeof reply?.local?.file === 'string' && typeof reply.local.sha256 === 'string') {
+          } else if (isObject(reply) && isObject(reply.local) &&
+              typeof reply.local.file === 'string' && typeof reply.local.sha256 === 'string') {
             report.reply = 'saved';
-            local = reply.local;
+            local = { file: reply.local.file, sha256: reply.local.sha256 };
           }
         } catch {
           // Keep the invalid reply classification without exposing child output.
@@ -327,7 +411,7 @@ function observeSaveChild(f, input, slot) {
     }
     child.once('spawn', () => { report.startedAt = new Date().toISOString(); });
     child.on('error', () => { report.errors.push('child'); });
-    for (const stream of ['stdin', 'stdout', 'stderr']) {
+    for (const stream of ['stdin', 'stdout', 'stderr'] as const) {
       child[stream].on('error', () => { report.errors.push(stream); });
     }
     child.stdout.setEncoding('utf8');
@@ -339,14 +423,21 @@ function observeSaveChild(f, input, slot) {
   });
 }
 
-function fixtureDirectory(directory) {
+function fixtureDirectory(directory: string) {
   const entry = lstatSync(directory, { throwIfNoEntry: false });
   if (entry && !entry.isDirectory()) throw new Error('unexpected fixture directory type');
   return entry;
 }
 
-function observePublishedFile(ledger, input, digest) {
-  const state = { scopes: null, versions: null, file: 'unobserved', links: null, contentMatches: null, hashMatches: null };
+interface PublicationState {
+  scopes: number | null; versions: number | null; links: number | null;
+  file: 'unobserved' | 'missing' | 'regular' | 'unexpected-type' | 'observation-failed';
+  contentMatches: boolean | null; hashMatches: boolean | null;
+}
+function observePublishedFile(ledger: string, input: Buffer, digest: string) {
+  const state: PublicationState = {
+    scopes: null, versions: null, file: 'unobserved', links: null, contentMatches: null, hashMatches: null
+  };
   let file;
   try {
     // Find the artifact in the fixture, independently of receipts that may be absent or wrong.
@@ -390,19 +481,23 @@ test('parallel publication of the same bytes returns one complete single-link ar
     const intact = state.scopes === 1 && state.versions === 1 && state.file === 'regular' &&
       state.links === 1 && state.contentMatches && state.hashMatches;
     assert.ok(allSaved && intact, JSON.stringify({ operation: 'save', condition, children: replies, final: state }));
-    if (condition === 'absent-version') rmSync(file);
+    if (condition === 'absent-version') {
+      assert.ok(file);
+      rmSync(file);
+    }
   }
 });
 
 test('a linked worktree recreated with the same path and Git registration name requires a new attempt', t => {
   const f = fixture(t);
-  const git = (...args) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true });
+  const git = (...args: string[]) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true });
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
   const linked = path.join(f.root, 'checkout');
   const add = () => git('worktree', 'add', '-q', '--detach', linked, 'HEAD');
   add();
-  function bind(id) {
+  function bind(id: string) {
     updateLedger(f.ledger, work => {
+      assert.ok(work);
       reserve(work, { id, role: 'parent', agent: 'lead', task: id, artifactWorktree: linked });
       settle(work, id, 'completed');
       return work;
@@ -432,7 +527,7 @@ test('same-path replacement of the primary Git repository invalidates a retry', 
   renameSync(path.join(f.repo, '.git'), path.join(f.root, 'old-git-dir'));
   execFileSync(gitExe, ['init', '-q'], { cwd: f.repo, windowsHide: true });
   rmSync(f.capture);
-  const retried = f.cli('retry', [...args, '--sha256', saved.json.local.sha256]);
+  const retried = f.cli('retry', [...args, '--sha256', savedFile(saved).sha256]);
   assert.equal(retried.json.error, 'artifact_attempt_worktree_mismatch', retried.stdout);
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
 });
@@ -442,6 +537,7 @@ test('different physical directories with only case differing cannot share an at
   const directory = path.join(f.root, 'case-sensitive');
   mkdirSync(directory);
   if (process.platform === 'win32') {
+    assert.ok(process.env.SystemRoot);
     const probe = spawnSync(path.join(process.env.SystemRoot, 'System32', 'fsutil.exe'),
       ['file', 'setCaseSensitiveInfo', directory, 'enable'], { windowsHide: true });
     if (probe.status !== 0) return t.skip('case-sensitive Windows fixture unavailable');
@@ -451,11 +547,12 @@ test('different physical directories with only case differing cannot share an at
   mkdirSync(registered);
   try { mkdirSync(other); }
   catch (error) {
-    if (error.code === 'EEXIST') return t.skip('case-sensitive filesystem unavailable');
+    if (isObject(error) && error.code === 'EEXIST') return t.skip('case-sensitive filesystem unavailable');
     throw error;
   }
   for (const cwd of [registered, other]) execFileSync(gitExe, ['init', '-q'], { cwd, windowsHide: true });
   updateLedger(f.ledger, work => {
+    assert.ok(work);
     reserve(work, { id: 'case', role: 'parent', agent: 'lead', task: 'case', artifactWorktree: registered });
     return work;
   });
@@ -480,7 +577,7 @@ test('retry cannot send a saved artifact through another config path or binary p
   for (const [flag, other] of [['--bridge-config', otherConfig], ['--bridge-exe', otherExe]]) {
     const connection = [...f.connection];
     connection[connection.indexOf(flag) + 1] = other;
-    for (const selector of [['--sha256', saved.json.local.sha256], []]) {
+    for (const selector of [['--sha256', savedFile(saved).sha256], []]) {
       const retry = f.cli('retry', [...f.local, ...connection, ...selector]);
       assert.equal(retry.status, 1, retry.stdout);
       assert.equal(retry.json.error, 'artifact_scope_not_found');
@@ -502,8 +599,8 @@ test('retry recovers a saved artifact after the executable and config become ava
 
   const saved = f.save(args, { input });
   assert.equal(saved.status, 2, saved.stdout);
-  assert.equal(saved.json.registration.reason, 'bridge_paths_unavailable');
-  assert.equal(saved.json.registration.publication, 'not_attempted');
+  assert.equal(registration(saved).reason, 'bridge_paths_unavailable');
+  assert.equal(registration(saved).publication, 'not_attempted');
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
 
   mkdirSync(ownerBin);
@@ -512,7 +609,7 @@ test('retry recovers a saved artifact after the executable and config become ava
   const recovered = f.cli('retry', args);
   assert.equal(recovered.status, 0, recovered.stdout);
   assert.deepEqual(recovered.json.local, saved.json.local);
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
 });
 
 test('an executable replacement at the same path can register again after a successful retry', t => {
@@ -524,8 +621,8 @@ test('an executable replacement at the same path can register again after a succ
 
   const saved = f.save(args, { input });
   assert.equal(saved.status, 2, saved.stdout);
-  assert.equal(saved.json.registration.reason, 'bridge_paths_unavailable');
-  assert.equal(saved.json.registration.publication, 'not_attempted');
+  assert.equal(registration(saved).reason, 'bridge_paths_unavailable');
+  assert.equal(registration(saved).publication, 'not_attempted');
   assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
 
   // Observe the selected executable but run the identical stand-in from its stable location.
@@ -550,20 +647,20 @@ test('an executable replacement at the same path can register again after a succ
     env: { ...process.env, HANDOFF_TEST_SELECTED_EXE: selectedExe }
   });
   assert.equal(recovered.status, 0, recovered.stdout);
-  assert.equal(recovered.json.registration.status, 'registered');
+  assert.equal(registration(recovered).status, 'registered');
   assert.deepEqual(recovered.json.local, saved.json.local);
   assert.equal(readFileSync(selectedExe, 'utf8'), exe);
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
 
   rmSync(f.capture);
   renameSync(exe, exe + '.old');
   copyFileSync(f.exe, exe);
   assert.notEqual(lstatSync(exe, { bigint: true }).ino, lstatSync(exe + '.old', { bigint: true }).ino);
-  const replaced = f.cli('retry', [...args, '--sha256', saved.json.local.sha256]);
+  const replaced = f.cli('retry', [...args, '--sha256', savedFile(saved).sha256]);
   assert.equal(replaced.status, 0, replaced.stdout);
-  assert.equal(replaced.json.registration.status, 'registered');
+  assert.equal(registration(replaced).status, 'registered');
   assert.deepEqual(replaced.json.local, saved.json.local);
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
 });
 
 test('retry without a digest enumerates only this scope and requires a choice if there are multiple versions', t => {
@@ -588,21 +685,21 @@ test('retry without a digest enumerates only this scope and requires a choice if
     assert.throws(() => readFileSync(f.capture), { code: 'ENOENT' });
   }
   assertAmbiguous();
-  rmSync(saved[0].json.local.file);
+  rmSync(savedFile(saved[0]).file);
   assertAmbiguous();
   const chosen = f.cli('retry', [...args, '--sha256', sha256(second)]);
   assert.equal(chosen.status, 0, chosen.stdout);
-  assert.equal(chosen.json.local.sha256, sha256(second));
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, second);
+  assert.equal(savedFile(chosen).sha256, sha256(second));
+  assert.equal(captured(f.capture).text, second);
   rmSync(f.capture);
-  rmSync(saved[1].json.local.file);
+  rmSync(savedFile(saved[1]).file);
   assertAmbiguous();
 });
 
-function assertPrivateMarkerOmitted({ stdout, json }, privateMarker) {
+function assertPrivateMarkerOmitted({ stdout, json }: { stdout: string; json: unknown }, privateMarker: string) {
   assert.ok(!stdout.includes(privateMarker), 'the raw report contains private text');
   // Unicode エスケープは復号してから検査する。項目名への混入も調べる。
-  function check(value) {
+  function check(value: unknown) {
     if (typeof value === 'string') assert.ok(!value.includes(privateMarker), 'the decoded report contains private text');
     else if (value !== null && typeof value === 'object') {
       for (const [key, child] of Object.entries(value)) {
@@ -631,23 +728,23 @@ for (const { name, input, privateMarker } of [
     assert.ok(input.includes(privateMarker));
     const local = f.save(f.local, { input });
     assert.equal(local.status, 0, local.stdout);
-    assert.deepEqual(readFileSync(local.json.local.file), input);
+    assert.deepEqual(readFileSync(savedFile(local).file), input);
     assertPrivateMarkerOmitted(local, privateMarker);
     f.configure('reject');
     const args = [...f.local, ...f.connection];
     const rejected = f.save(args, { input });
     assert.equal(rejected.status, 2, rejected.stdout);
-    assert.equal(rejected.json.registration.reason, 'bridge_rejected');
-    assert.deepEqual(readFileSync(rejected.json.local.file), input);
+    assert.equal(registration(rejected).reason, 'bridge_rejected');
+    assert.deepEqual(readFileSync(savedFile(rejected).file), input);
     assertPrivateMarkerOmitted(rejected, privateMarker);
-    assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+    assert.deepEqual(Buffer.from(captured(f.capture).text), input);
     rmSync(f.capture);
     const retried = f.cli('retry', args);
     assert.equal(retried.status, 2, retried.stdout);
-    assert.equal(retried.json.registration.reason, 'bridge_rejected');
+    assert.equal(registration(retried).reason, 'bridge_rejected');
     assertPrivateMarkerOmitted(retried, privateMarker);
     assert.deepEqual(retried.json.local, rejected.json.local);
-    assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), input);
+    assert.deepEqual(Buffer.from(captured(f.capture).text), input);
 
     const outputs = path.join(f.root, 'outputs-for-review');
     mkdirSync(outputs);
@@ -666,7 +763,7 @@ test('the same specified Windows profile recovers if its missing config is creat
     const f = fixture(t);
     const spelled = path.join(f.root, 'owner-settings', 'approved.json');
     const created = path.join(f.root, 'Owner-Settings', 'Approved.json');
-    const argsFor = file => {
+    const argsFor = (file: string) => {
       const connection = [...f.connection];
       connection[connection.indexOf('--bridge-config') + 1] = file;
       return [...f.local, ...connection];
@@ -674,7 +771,7 @@ test('the same specified Windows profile recovers if its missing config is creat
     const input = 'keep the original profile spelling';
     const original = f.save(argsFor(spelled), { input });
     assert.equal(original.status, 2, original.stdout);
-    assert.equal(original.json.registration.reason, 'bridge_paths_unavailable');
+    assert.equal(registration(original).reason, 'bridge_paths_unavailable');
     mkdirSync(path.dirname(created));
     writeFileSync(created, JSON.stringify({ mode: 'okay', repo: f.repo, capture: f.capture }));
     if (!lstatSync(spelled, { throwIfNoEntry: false })) return t.skip('Windows fixture filesystem distinguishes case');
@@ -694,7 +791,7 @@ test('Windows empty-version removal accepts only observed progress after EPERM',
   const input = 'concurrent save';
   const saved = f.save(f.local, { input });
   assert.equal(saved.status, 0, saved.stdout);
-  const { file } = saved.json.local;
+  const { file } = savedFile(saved);
   const dir = path.dirname(file);
   const preload = path.join(f.root, 'removal.cjs');
   writeFileSync(preload, [
@@ -741,8 +838,8 @@ test('retry identifies an incomplete version and save recovers an empty director
   const input = 'interrupted artifact directory';
   const saved = f.save(args, { input });
   assert.equal(saved.status, 0, saved.stdout);
-  const dir = path.dirname(saved.json.local.file);
-  rmSync(saved.json.local.file);
+  const dir = path.dirname(savedFile(saved).file);
+  rmSync(savedFile(saved).file);
   rmSync(f.capture);
   for (const selector of [[], ['--sha256', sha256(input)]]) {
     const result = f.cli('retry', [...args, ...selector]);
@@ -760,7 +857,7 @@ test('retry identifies an incomplete version and save recovers an empty director
   const recovered = f.save(args, { input });
   assert.equal(recovered.status, 0, recovered.stdout);
   assert.deepEqual(recovered.json.local, saved.json.local);
-  assert.equal(readFileSync(saved.json.local.file, 'utf8'), input);
+  assert.equal(readFileSync(savedFile(saved).file, 'utf8'), input);
 
   const elsewhere = path.join(f.root, 'version-with-content');
   renameSync(dir, elsewhere);
@@ -805,7 +902,9 @@ test('linked or non-directory ancestors are rejected before any descendant is ac
     "if (process.env.HANDOFF_TEST_NO_GIT === '1') child.execFileSync = () => process.exit(92);",
     "syncBuiltinESMExports();"
   ].join('\n'));
-  function launch(args, { input, noGit = false, noStore = false, cwd = f.repo } = {}) {
+  function launch(args: string[], { input, noGit = false, noStore = false, cwd = f.repo }: {
+    input?: string; noGit?: boolean; noStore?: boolean; cwd?: string;
+  } = {}) {
     const result = spawnSync(f.exe, ['--import', pathToFileURL(preload).href, ...args], {
       cwd, input, env: {
         ...process.env, HANDOFF_TEST_NO_GIT: noGit ? '1' : '0', HANDOFF_TEST_NO_STORE: noStore ? '1' : '0'
@@ -813,8 +912,8 @@ test('linked or non-directory ancestors are rejected before any descendant is ac
       encoding: 'utf8', timeout: 15000
     });
     assert.ifError(result.error);
-    assert.ok(![91, 92].includes(result.status), 'unexpected descendant lookup or Git launch: ' + result.status);
-    return { status: result.status, json: JSON.parse(result.stdout) };
+    assert.ok(result.status !== 91 && result.status !== 92, 'unexpected descendant lookup or Git launch: ' + result.status);
+    return { status: result.status, json: jsonObject(result.stdout) };
   }
   for (const root of [linked, regular]) {
     const reason = root === linked ? 'linked_path' : 'directory_required';
@@ -837,7 +936,7 @@ test('linked or non-directory ancestors are rejected before any descendant is ac
     "  reserve(work, { id:'other', role:'parent', agent:'lead', task:'other', artifactWorktree:worktree }); return work;",
     "}); console.log('{}'); } catch(error) { console.log(JSON.stringify({ error: error.message })); process.exitCode = 1; }"
   ].join('\n');
-  const checkReserve = (ledger, worktree) => launch(
+  const checkReserve = (ledger: string, worktree: string) => launch(
     ['--input-type=module', '-e', operation, ledger, worktree], { noGit: true });
   assert.equal(checkReserve(path.join(linked, 'new-ledger'), f.repo).json.error, 'linked_path');
   assert.equal(checkReserve(f.ledger, path.join(linked, 'nested')).json.error, 'linked_path');
@@ -858,7 +957,7 @@ test('linked or non-directory ancestors are rejected before any descendant is ac
     connection[connection.indexOf(flag) + 1] = path.join(linked, 'nested', 'bridge.exe');
     const save = launch([script, 'save', ...f.local, ...connection, '--sha256', sha256('sample only')], { input: 'sample only' });
     assert.equal(save.status, 2);
-    assert.equal(save.json.registration.reason, 'bridge_paths_unavailable');
+    assert.equal(registration(save).reason, 'bridge_paths_unavailable');
   }
 
   renameSync(artifactRoot, path.join(f.root, 'saved-artifacts'));
@@ -872,7 +971,7 @@ test('linked or non-directory ancestors are rejected before any descendant is ac
 
 test('linked worktree reservations and saves require the Git administration back-pointer', t => {
   const f = fixture(t);
-  const git = (...args) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true, encoding: 'utf8' });
+  const git = (...args: string[]) => execFileSync(gitExe, args, { cwd: f.repo, windowsHide: true, encoding: 'utf8' });
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
   const addUsage = spawnSync(gitExe, ['worktree', 'add', '-h'], { cwd: f.repo, encoding: 'utf8', windowsHide: true });
   assert.ifError(addUsage.error);
@@ -886,8 +985,9 @@ test('linked worktree reservations and saves require the Git administration back
     const original = readFileSync(pointer, 'utf8');
     assert.equal(path.isAbsolute(original.trimEnd()), mode === 'absolute');
     const attempt = mode + '-trial';
-    function bind(id, root) {
+    function bind(id: string, root: string) {
       return updateLedger(f.ledger, work => {
+        assert.ok(work);
         reserve(work, { id, role: 'parent', agent: 'lead', task: id, artifactWorktree: root });
         settle(work, id, 'completed');
         return work;
@@ -938,27 +1038,27 @@ test('registration binds the full stdin body to its declared digest before writi
 
   const accepted = f.cli('save', [...args, '--sha256', digest], { input: body });
   assert.equal(accepted.status, 0, accepted.stdout);
-  assert.deepEqual(readFileSync(accepted.json.local.file), body);
-  assert.deepEqual(Buffer.from(JSON.parse(readFileSync(f.capture)).text), body);
+  assert.deepEqual(readFileSync(savedFile(accepted).file), body);
+  assert.deepEqual(Buffer.from(captured(f.capture).text), body);
   rmSync(f.capture);
   f.configure('reject');
   const denied = f.cli('save', [...args, '--sha256', digest], { input: body });
   assert.equal(denied.status, 2, denied.stdout);
-  assert.equal(denied.json.registration.reason, 'bridge_rejected');
+  assert.equal(registration(denied).reason, 'bridge_rejected');
   assert.deepEqual(denied.json.local, accepted.json.local);
-  assert.deepEqual(readFileSync(denied.json.local.file), body);
+  assert.deepEqual(readFileSync(savedFile(denied).file), body);
 
   const localMismatch = f.cli('save', [...f.local, '--sha256', digest], { input: 'valid prefix' });
   assert.equal(localMismatch.json.error, 'input_sha256_mismatch');
   const local = f.cli('save', f.local, { input: 'local text' });
   assert.equal(local.status, 0, local.stdout);
-  assert.equal(local.json.registration.status, 'not_requested');
+  assert.equal(registration(local).status, 'not_requested');
 });
 
 test('the documented PowerShell sender keeps each conversion and handoff independent', t => {
   const f = fixture(t);
   const probe = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.ToString()']);
-  if (probe.error?.code === 'ENOENT') return t.skip('PowerShell is unavailable');
+  if (isObject(probe.error) && probe.error.code === 'ENOENT') return t.skip('PowerShell is unavailable');
   assert.ifError(probe.error);
   assert.equal(probe.status, 0);
   f.configure('small-receipt');
@@ -1035,7 +1135,7 @@ test('a lost receipt reports an unconfirmed publication after the Bridge may hav
   assert.deepEqual(rejected.json.registration, {
     status: 'failed', project_id: 'sample', reason: 'bridge_process_error', publication: 'unconfirmed'
   });
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
   assert.ok(!rejected.stdout.includes('raw-child-output'));
 
   const preload = path.join(f.root, 'short-timeout.mjs');
@@ -1053,9 +1153,9 @@ test('a lost receipt reports an unconfirmed publication after the Bridge may hav
   assert.deepEqual(timed.json.registration, {
     status: 'failed', project_id: 'sample', reason: 'bridge_timeout', publication: 'unconfirmed'
   });
-  assert.equal(JSON.parse(readFileSync(f.capture)).text, input);
+  assert.equal(captured(f.capture).text, input);
   f.configure('okay');
-  const recovered = f.cli('retry', [...f.local, ...f.connection, '--sha256', timed.json.local.sha256]);
+  const recovered = f.cli('retry', [...f.local, ...f.connection, '--sha256', savedFile(timed).sha256]);
   assert.equal(recovered.status, 0, recovered.stdout);
   assert.deepEqual(recovered.json.local, timed.json.local);
 });

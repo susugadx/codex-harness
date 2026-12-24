@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -7,40 +7,76 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { writeFileSync, readFileSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { resume } from '../scripts/lib/resume.mjs';
-import { fixture, fix, parent, workId } from './helpers/edit-fixture.mts';
+import { resume, type RequestFields } from '../scripts/lib/resume.mjs';
+import { fixture, fix, parent, workId, readWork, type Writer } from './helpers/edit-fixture.mts';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { readLedger, resumeLedger } from '../scripts/lib/work.mjs';
+import { ledgerRecord, list } from '../scripts/lib/work-trials.mjs';
+import { resumeLedger } from '../scripts/lib/work.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/resume.mjs', import.meta.url));
+interface Mandate {
+  actor: string; lead: string; order: number; instruction: string;
+  scope: string; limits: string; explicit: true; next: string; stallMs: number;
+}
+interface Assignment { workId: string; start: number; attempt: string; agent: string }
 const mandate = { actor: 'owner', lead: 'owner', order: 1, instruction: 'owner1',
-  scope: 'change1', limits: 'keep1', explicit: true, next: 'inspect', stallMs: 60000 };
-const decision = { idle: true, authorized: true, order: 1, decision: '1' };
-const display = { reviewRound: 1, targetId: 'a'.repeat(64), head: null };
-function setup(t, initial = parent) {
+  scope: 'change1', limits: 'keep1', explicit: true, next: 'inspect', stallMs: 60000 } satisfies Mandate;
+const decision = { idle: true, authorized: true, order: 1, decision: '1' } satisfies { idle: true; authorized: true; order: number; decision: string };
+const display = { reviewRound: 1, targetId: 'a'.repeat(64), head: null } satisfies {
+  reviewRound: number; targetId: string; head: string | null;
+};
+type State = ReturnType<typeof resume>;
+type Notice = Pick<State, 'token'>;
+function setup(t: TestContext, initial: Writer = parent) {
   const f = fixture(t);
   f.start(initial);
   const ticket = f.check(initial);
-  const key = { workId, start: ticket.start, attempt: initial.id, agent: initial.agent };
-  const run = (command, options = {}) => resume(command, f.dir, f.root, { ...key, ...options });
+  assert.ok(typeof ticket.start === 'number');
+  const key = { workId, start: ticket.start, attempt: initial.id, agent: initial.agent } satisfies Assignment;
+  const run = (command: string, options: RequestFields = {}) => resume(command, f.dir, f.root, { ...key, ...options });
   const init = run('init', mandate);
-  const request = (state, extra) => ({ ...key, token: state.token, actor: 'owner', proof: 'entry1', next: 'fix', ...extra });
-  const change = (command, state, extra) => run(command, request(state, extra));
+  const request = (state: Notice, extra: RequestFields = {}) =>
+    ({ ...key, token: state.token, actor: 'owner', proof: 'entry1', next: 'fix', ...extra });
+  const change = (command: string, state: Notice, extra?: RequestFields) => run(command, request(state, extra));
   return { ...f, ticket, key, run, init, request, change };
 }
 
-async function call(f, command, input) {
+type Setup = ReturnType<typeof setup>;
+
+function fields(value: unknown) {
+  assert.ok(ledgerRecord(value));
+  return value;
+}
+
+async function send(f: Setup, command: string, input: string | Buffer) {
   const child = spawn(process.execPath, [cli, command, f.dir, f.root], { windowsHide: true });
-  let text = '';
-  child.stdout.setEncoding('utf8').on('data', data => { text += data; });
-  child.stdin.end(JSON.stringify(input));
-  const [code] = await once(child, 'close');
-  return { code, ...JSON.parse(text) };
+  let text = '', diagnostic = '';
+  child.stderr.setEncoding('utf8').on('data', (data: string) => { diagnostic += data; });
+  child.stdout.setEncoding('utf8').on('data', (data: string) => { text += data; });
+  const closed = once(child, 'close');
+  child.stdin.end(input);
+  await closed;
+  const reply: unknown = JSON.parse(text);
+  return { code: child.exitCode, reply, diagnostic };
+}
+
+async function call(f: Setup, command: string, input: RequestFields) {
+  const { code, reply } = await send(f, command, JSON.stringify(input));
+  const { claimed, token, record } = fields(reply);
+  return { code, claimed, token, record };
+}
+
+async function show(f: Setup, key: Pick<Assignment, 'workId' | 'start'>) {
+  const result = await call(f, 'show', key);
+  assert.equal(result.code, 0);
+  const { token, record } = result;
+  assert.ok(typeof token === 'string');
+  return { ...result, token, record: fields(record) };
 }
 
 test('別の端末も同じ進捗を読み、同時通知で同じ担当の再開を一度だけ確保する', async t => {
   const f = setup(t);
-  const seen = await call(f, 'show', f.key);
+  const seen = await show(f, f.key);
   assert.equal(seen.token, f.init.token);
   assert.equal(seen.claimed, false);
   assert.equal(seen.record.lead, 'owner');
@@ -49,22 +85,53 @@ test('別の端末も同じ進捗を読み、同時通知で同じ担当の再�
   const results = await Promise.all([call(f, 'claim', input), call(f, 'claim', input)]);
   assert.deepEqual(results.map(r => r.code).sort(), [0, 1]);
   assert.equal(results.filter(r => r.claimed).length, 1);
-  const interrupted = await call(f, 'show', f.key);
-  assert.equal(interrupted.record.claim.id, seen.token);
+  const interrupted = await show(f, f.key);
+  assert.equal(fields(interrupted.record.claim).id, seen.token);
   assert.equal(interrupted.claimed, false);
   assert.throws(() => f.change('claim', interrupted, { ...decision, decision: '2' }));
   assert.throws(() => f.change('resolve', interrupted, { claim: seen.token, outcome: 'not-sent' }));
   const safe = f.change('resolve', interrupted, { claim: seen.token, outcome: 'not-sent', idle: true });
   assert.throws(() => f.change('claim', safe, decision));
   assert.ok(f.change('claim', safe, { ...decision, decision: '2' }).claimed);
-  assert.equal(readLedger(f.dir).attempts.length, 1);
+  const { attempts } = readWork(f.dir);
+  assert.ok(list(attempts));
+  assert.equal(attempts.length, 1);
 });
 
-const reverseKeys = object => Object.fromEntries(Object.entries(object).reverse());
+test('標準入力は UTF-8 で 8 KiB まで。破損・超過や排他中は入力を開示しない', async t => {
+  const f = setup(t);
+  const text = JSON.stringify({ ...f.key, note: '非公開' });
+  const padded = text + ' '.repeat(8192 - Buffer.byteLength(text));
+  for (const input of [padded.slice(0, -1), padded]) {
+    const output = await send(f, 'show', input);
+    assert.equal(output.code, 0);
+    assert.equal(fields(output.reply).token, f.init.token);
+  }
+  const invalid = Buffer.from(text);
+  invalid[invalid.indexOf('非')] = 0xff;
+  for (const input of [padded + ' ', text.slice(0, -1), invalid]) {
+    const output = await send(f, 'show', input);
+    assert.equal(output.code, 1);
+    assert.deepEqual(output.reply, { claimed: false, reason: 'unverified' });
+    assert.equal(output.diagnostic, '');
+  }
+  const lock = join(f.dir, 'parent.lock');
+  writeFileSync(lock, 'occupied', { flag: 'wx' });
+  const busy = await send(f, 'show', text);
+  assert.equal(busy.code, 1);
+  assert.deepEqual(busy.reply, { claimed: false, reason: 'busy-or-pending' });
+  assert.equal(busy.diagnostic, '');
+  assert.equal(readFileSync(lock, 'utf8'), 'occupied');
+});
+
+const reverseKeys = (object: unknown) => Object.fromEntries(Object.entries(fields(object)).reverse());
 
 test('試行のキー順だけが変われば旧トークンを失効させ、再照合後に一度だけ再開できる', t => {
   const f = setup(t);
-  resumeLedger(f.dir, workId, work => ({ ...work, attempts: work.attempts.map(reverseKeys) }));
+  resumeLedger(f.dir, workId, work => {
+    assert.ok(list(work.attempts));
+    return { ...work, attempts: work.attempts.map(reverseKeys) };
+  });
   const seen = f.run('show');
   assert.notEqual(seen.token, f.init.token);
   assert.notEqual(seen.holdToken, f.init.holdToken);
@@ -81,13 +148,17 @@ test('試行のキー順だけが変われば旧トークンを失効させ、�
 test('旧記録は保存時のキー順で照合し、追跡先変更後は入れ子のキー順も問わない', t => {
   const f = setup(t);
   const path = join(f.dir, 'continuation.json');
-  const { record } = JSON.parse(readFileSync(path));
+  const saved: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  const record = fields(fields(saved).record);
   const { state, ...source } = f.ticket.attempt;
   record.source = sha256(JSON.stringify(source));
   const legacy = JSON.stringify({ record, checksum: sha256(JSON.stringify(record)) });
   writeFileSync(path, legacy);
   assert.equal(f.run('show').record.source, record.source);
-  const reorder = () => resumeLedger(f.dir, workId, work => ({ ...work, attempts: work.attempts.map(reverseKeys) }));
+  const reorder = () => resumeLedger(f.dir, workId, work => {
+    assert.ok(list(work.attempts));
+    return { ...work, attempts: work.attempts.map(reverseKeys) };
+  });
   reorder();
   assert.throws(() => f.run('show'));
   assert.equal(readFileSync(path, 'utf8'), legacy);
@@ -96,18 +167,22 @@ test('旧記録は保存時のキー順で照合し、追跡先変更後は入�
   f.start(fix);
   // 将来追加される試行情報を含む台帳を模す。
   const file = join(f.dir, 'work.json');
-  const ledger = readLedger(f.dir);
-  ledger.attempts[1].extra = [{ z: 1, a: 2 }];
+  const ledger = readWork(f.dir);
+  assert.ok(list(ledger.attempts));
+  const extra = [{ z: 1, a: 2 }];
+  fields(ledger.attempts[1]).extra = extra;
   writeFileSync(file, JSON.stringify(ledger));
   const next = f.change('follow', f.run('show'), { idle: true, newAttempt: fix.id, newAgent: fix.agent });
   resumeLedger(f.dir, workId, work => {
-    const trial = work.attempts[1];
+    assert.ok(list(work.attempts));
+    const trial = fields(work.attempts[1]);
+    assert.ok(list(trial.extra));
     trial.extra = trial.extra.map(reverseKeys);
     work.attempts[1] = reverseKeys(trial);
     return work;
   });
   assert.equal(f.run('show', { attempt: fix.id }).record.source, next.record.source);
-  ledger.attempts[1].extra[0].a = 3;
+  extra[0].a = 3;
   writeFileSync(file, JSON.stringify(ledger));
   assert.throws(() => f.run('show', { attempt: fix.id }));
 });
@@ -115,7 +190,8 @@ test('旧記録は保存時のキー順で照合し、追跡先変更後は入�
 test('試行の値や所有パスの配列順が変わったら照合できない', t => {
   const f = setup(t);
   for (const change of [{ task: 'other' }, { writes: [...parent.writes].reverse() }]) {
-    const ledger = readLedger(f.dir);
+    const ledger = readWork(f.dir);
+    assert.ok(list(ledger.attempts));
     ledger.attempts[0] = { ...f.ticket.attempt, ...change };
     writeFileSync(join(f.dir, 'work.json'), JSON.stringify(ledger));
     assert.throws(() => f.run('show'));
@@ -127,7 +203,7 @@ test('回収・統括交代・試行変更後も仕事内の古い判断では�
   let state = f.init;
   for (const id of ['1', '2']) {
     const active = f.change('claim', state, { ...decision, decision: id });
-    state = f.change('resolve', active, { claim: active.record.claim.id, outcome: 'finished', idle: true });
+    state = f.change('resolve', active, { claim: fields(active.record.claim).id, outcome: 'finished', idle: true });
   }
   assert.throws(() => f.change('claim', state, decision));
   f.change('instruct', state, { ...mandate, actor: 'new', lead: 'new', order: 2, instruction: 'owner2',
@@ -135,7 +211,7 @@ test('回収・統括交代・試行変更後も仕事内の古い判断では�
   f.collect(f.ticket);
   f.start(fix);
   const next = f.change('follow', f.run('show'), { actor: 'new', idle: true, newAttempt: fix.id, newAgent: fix.agent });
-  const claim = id => f.change('claim', next, { ...decision, attempt: fix.id, actor: 'new', order: 2, decision: id });
+  const claim = (id: unknown) => f.change('claim', next, { ...decision, attempt: fix.id, actor: 'new', order: 2, decision: id });
   for (const bad of ['1', '2', '4', '03', '3.0', 3, ['3'], undefined]) assert.throws(() => claim(bad));
   assert.ok(claim('3').claimed);
 });
@@ -212,8 +288,8 @@ test('設計保留を次の予約へ持ち越し、割当不明の端末は照�
   const next = f.change('follow', f.run('show'), { idle: true, newAttempt: fix.id, newAgent: fix.agent });
   assert.equal(next.record.hold, 'design');
   assert.equal(next.claimed, false);
-  const lookup = { workId, start: f.ticket.start };
-  const seen = await call(f, 'show', lookup);
+  const lookup = { workId, start: f.key.start };
+  const seen = await show(f, lookup);
   assert.equal(seen.record.attempt, fix.id);
   assert.equal(seen.token, next.token);
   assert.throws(() => resume('show', f.dir, f.root, { ...lookup, attempt: fix.id }));
@@ -224,7 +300,7 @@ test('設計保留を次の予約へ持ち越し、割当不明の端末は照�
   assert.ok(f.change('claim', seen, args).claimed);
 });
 
-const worker = { ...parent, role: 'worker', agent: 'dev' };
+const worker = { ...parent, role: 'worker', agent: 'dev' } satisfies Writer;
 
 test('同名でも役の異なる予約や引取後の別担当に追跡を移さない', t => {
   for (const [first, other] of [[worker, parent], [parent, worker]]) {
@@ -251,7 +327,7 @@ test('担当の再試行から正式に引き取り、再停止した親の次�
   const f = setup(t, worker);
   f.change('hold', f.init, { hold: 'design' });
   f.collect(f.ticket, 'stopped');
-  const retry = { ...fix, role: 'worker', agent: worker.agent, id: 'retry' };
+  const retry = { ...fix, role: 'worker', agent: worker.agent, id: 'retry' } satisfies Writer;
   const take = { ...fix, takeover: retry.id };
   for (const trial of [retry, take]) {
     f.start(trial);
@@ -346,17 +422,17 @@ test('仕事台帳の実読取は8 MiB以内で一度だけ。途中の増大も
   assert.throws(() => f.run('show'));
   writeFileSync(path, data);
   const read = fs.readSync, open = fs.openSync;
-  let ledger, bytes = 0, grow = true;
+  let ledger: number | undefined, bytes = 0, grow = true;
   const hooks = [
-    t.mock.method(fs, 'openSync', (name, ...options) => {
+    t.mock.method(fs, 'openSync', (...[name, ...options]: Parameters<typeof open>) => {
       const fd = open(name, ...options);
       // 閉じた番号が別のファイルで再利用される。
       ledger = name === path ? fd : undefined;
       return fd;
     }),
-    t.mock.method(fs, 'readSync', (fd, ...args) => {
+    t.mock.method(fs, 'readSync', (fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number) => {
       if (fd === ledger && grow) { fs.appendFileSync(path, ' '); grow = false; }
-      const count = read(fd, ...args);
+      const count = read(fd, buffer, offset, length, null);
       if (fd === ledger) bytes += count;
       return count;
     }),
@@ -408,8 +484,8 @@ test('追跡先の保存中に表示が変われば旧割当と保留を維持�
     const seen = f.run('show');
     const select = { idle: true, newAttempt: fix.id, newAgent: fix.agent };
     const rename = fs.renameSync;
-    const hook = t.mock.method(fs, 'renameSync', (from, to) => {
-      if (from.endsWith('continuation.pending')) writeFileSync(file, data);
+    const hook = t.mock.method(fs, 'renameSync', (...[from, to]: Parameters<typeof rename>) => {
+      if (typeof from === 'string' && from.endsWith('continuation.pending')) writeFileSync(file, data);
       rename(from, to);
     });
     syncBuiltinESMExports();
@@ -438,16 +514,16 @@ test('表示は2 MiBちょうどまで読み、サイズ検査後の増大でも
   assert.equal(f.run('show').dashboard, 'unknown');
   writeFileSync(file, json);
   const read = fs.readSync, open = fs.openSync;
-  let displayFd, bytes = 0;
+  let displayFd: number | undefined, bytes = 0;
   const hooks = [
-    t.mock.method(fs, 'openSync', (path, ...rest) => {
+    t.mock.method(fs, 'openSync', (...[path, ...rest]: Parameters<typeof open>) => {
       const fd = open(path, ...rest);
       if (String(path).endsWith('dashboard-current.json')) displayFd = fd;
       return fd;
     }),
-    t.mock.method(fs, 'readSync', (fd, ...rest) => {
+    t.mock.method(fs, 'readSync', (fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number) => {
       if (fd === displayFd && !bytes) fs.appendFileSync(file, ' '.repeat(limit));
-      const count = read(fd, ...rest);
+      const count = read(fd, buffer, offset, length, null);
       if (fd === displayFd) { bytes += count; displayFd = undefined; }
       return count;
     }),
@@ -469,8 +545,8 @@ test('確保の公開直前に表示が停止・破損したら許可を返さ�
     writeFileSync(file, JSON.stringify(display));
     const seen = f.run('show');
     const rename = fs.renameSync;
-    const hook = t.mock.method(fs, 'renameSync', (from, to) => {
-      if (from.endsWith('continuation.pending')) writeFileSync(file, data);
+    const hook = t.mock.method(fs, 'renameSync', (...[from, to]: Parameters<typeof rename>) => {
+      if (typeof from === 'string' && from.endsWith('continuation.pending')) writeFileSync(file, data);
       rename(from, to);
     });
     syncBuiltinESMExports();
@@ -480,7 +556,7 @@ test('確保の公開直前に表示が停止・破損したら許可を返さ�
     else assert.equal(f.run('show').dashboard, 'user');
     writeFileSync(file, JSON.stringify(display));
     const pending = f.run('show');
-    assert.equal(pending.record.claim.id, seen.token);
+    assert.equal(fields(pending.record.claim).id, seen.token);
     assert.throws(() => f.change('claim', pending, { ...decision, decision: '2' }));
     const resolved = f.change('resolve', pending, { claim: seen.token, idle: true, outcome: 'not-sent' });
     assert.throws(() => f.change('claim', resolved, decision));
@@ -490,6 +566,7 @@ test('確保の公開直前に表示が停止・破損したら許可を返さ�
 
 test('管理操作では担当の停滞を解消せず、進捗の再投入や時計の逆行を見逃さない', t => {
   const f = setup(t);
+  assert.ok(typeof f.ticket.attempt.started === 'number');
   let now = f.ticket.attempt.started + mandate.stallMs - 1;
   t.mock.method(Date, 'now', () => now);
   assert.equal(f.run('show').stalled, false);
@@ -505,7 +582,7 @@ test('管理操作では担当の停滞を解消せず、進捗の再投入や�
   now += 100;
   const assigned = f.change('instruct', alive, { ...mandate, actor: 'new', lead: 'new', order: 2,
     instruction: 'owner2', accepted: 'new', previous: 'owner', released: true });
-  const progress = proof => f.change('progress', assigned, { actor: 'new', proof });
+  const progress = (proof: string) => f.change('progress', assigned, { actor: 'new', proof });
   assert.throws(() => progress('first'));
   now--;
   assert.ok(f.run('show').stalled);
@@ -514,12 +591,14 @@ test('管理操作では担当の停滞を解消せず、進捗の再投入や�
   assert.ok(wait.stalled);
   assert.equal(wait.record.hold, 'user');
   assert.deepEqual(wait.record.progress, { at: alive.record.updated, proof: 'first' });
+  assert.ok(typeof alive.record.updated === 'number');
   now = alive.record.updated + mandate.stallMs;
   assert.ok(f.run('show').stalled);
 });
 
 test('停滞の疑いと終了を区別し、回収後の新しい予約だけを追える', t => {
   const f = setup(t);
+  assert.ok(typeof f.init.record.updated === 'number');
   let now = f.init.record.updated + mandate.stallMs;
   t.mock.method(Date, 'now', () => now);
   const stale = f.run('show');
@@ -546,10 +625,10 @@ test('停滞の疑いと終了を区別し、回収後の新しい予約だけ�
 test('同種の別件をどちらから解除しても、移管後も未承認の根拠が一件残る', t => {
   for (const [first, second] of [['A', 'B'], ['B', 'A']]) {
     const f = setup(t);
-    const add = (state, proof) => f.change('hold', state, { hold: 'approval', proof });
+    const add = (state: State, proof: string) => f.change('hold', state, { hold: 'approval', proof });
     const a = add(f.init, first);
     const both = add(add(a, second), first);
-    assert.deepEqual(both.record.blocks.approval, [first, second]);
+    assert.deepEqual(fields(both.record.blocks).approval, [first, second]);
     assert.throws(() => add(a, first));
     const grant = { ...mandate, previous: 'owner', accepted: 'owner', released: true,
       order: 2, instruction: 'approval2' };
@@ -558,7 +637,7 @@ test('同種の別件をどちらから解除しても、移管後も未承認�
     const partial = f.change('instruct', both, { ...grant, lift: { approve: ['B'] } });
     const move = { ...grant, actor: 'new', lead: 'new', accepted: 'new', order: 3, instruction: 'move3' };
     const assigned = f.change('instruct', partial, move);
-    assert.deepEqual(assigned.record.blocks.approval, ['A']);
+    assert.deepEqual(fields(assigned.record.blocks).approval, ['A']);
     assert.throws(() => f.change('claim', assigned, { ...decision, order: 3, actor: 'new' }));
     const clear = f.change('instruct', assigned, { ...move, previous: 'new', order: 4,
       instruction: 'approval4', lift: { approve: ['A'] } });
@@ -568,20 +647,21 @@ test('同種の別件をどちらから解除しても、移管後も未承認�
 
 test('保留が4 KiBちょうどでも交代と一括解除の余地を残す', t => {
   const f = setup(t);
-  const add = (state, proof) => f.change('hold', state, { hold: 'approval', proof });
+  const add = (state: State, proof: string) => f.change('hold', state, { hold: 'approval', proof });
   const refs = Array.from({ length: 49 }, (_, i) => String(i).padStart(80, 'a'));
   let state = refs.reduce(add, f.init);
   assert.throws(() => add(state, 'b'.repeat(13)));
-  refs.push('b'.repeat(12));
-  state = add(state, refs.at(-1));
+  const last = 'b'.repeat(12);
+  refs.push(last);
+  state = add(state, last);
   assert.equal(Buffer.byteLength(JSON.stringify(state.record.blocks)), 4096);
   assert.throws(() => add(state, 'extra'));
-  assert.deepEqual(f.run('show').record.blocks.approval, refs);
+  assert.deepEqual(fields(f.run('show').record.blocks).approval, refs);
   const lead = 'n'.repeat(80);
   const move = { ...mandate, actor: lead, lead, previous: 'owner', accepted: lead, order: 2,
     instruction: 'i'.repeat(80), released: true, scope: 's'.repeat(80), limits: 'l'.repeat(80) };
   const assigned = f.change('instruct', state, move);
-  assert.deepEqual(assigned.record.blocks.approval, refs);
+  assert.deepEqual(fields(assigned.record.blocks).approval, refs);
   const cleared = f.change('instruct', assigned, { ...move, order: 3, previous: lead,
     instruction: 'approve3', lift: { approve: [...refs].reverse() } });
   assert.equal(cleared.record.hold, null);
@@ -597,7 +677,7 @@ test('確保中に記録だけが欠落しても初回とみなさず、開始�
   assert.throws(() => f.run('init', mandate));
   assert.throws(() => f.run('show'));
   renameSync(file + '.saved', file);
-  assert.equal(f.run('show').record.claim.id, held.record.claim.id);
+  assert.equal(fields(f.run('show').record.claim).id, fields(held.record.claim).id);
   const marker = join(f.dir, 'continuation.started');
   renameSync(marker, marker + '.saved');
   assert.throws(() => f.run('init', mandate));
@@ -621,7 +701,7 @@ test('承認を先に受けても停止を維持し、同時の本人指示で�
   assert.deepEqual(f.run('show').record.blocks, { user: ['stop1'], revoked: ['revoked1'] });
   const clear = f.change('instruct', revoked, restore);
   assert.equal(clear.record.hold, null);
-  assert.equal(clear.record.claim.id, f.init.token);
+  assert.equal(fields(clear.record.claim).id, f.init.token);
   assert.throws(() => f.change('claim', clear, { ...decision, decision: '2', order: 3 }));
 });
 

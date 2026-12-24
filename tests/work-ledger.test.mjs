@@ -97,3 +97,16 @@ test('中断とロック競合の後も旧方式の予約を一度だけ回収�
     return work;
   }), /settled/);
 });
+
+test('予約引数の省略は役名で保存し、保存時に消えた作業名は補完しない', t => {
+  const dir = ledgerDirectory(t, 'trial-task-');
+  createLedger(dir, 'job', options, 0);
+  const save = omit => resumeLedger(dir, 'job', work => {
+    reserve(work, writer, 1);
+    if (omit) delete work.attempts[0].task;
+    return work;
+  });
+  preserved(dir, () => save(true), /task/);
+  save(false);
+  assert.equal(readLedger(dir).attempts[0].task, writer.role);
+});

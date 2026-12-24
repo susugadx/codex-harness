@@ -38,20 +38,26 @@ function requiredTestsPassed({ targetId, tests, requiredTests }) {
 function reviewTrials(work, mode, targetId, problems) {
   const used = new Set();
   const ids = new Set();
+  const keyed = [], unkeyed = [];
   for (const a of work.attempts) {
     const knownRole = validTrialRole(mode, a.role);
     if (!knownRole && mode === 'two-source') problems.push('2経路の仕事に対象外の検査担当あり');
     else if (!knownRole) problems.push(invalidTrial);
-    if (!validId(a.id) || !validId(a.agent) || ids.has(a.id) || !validTrialState(a.state))
+    const named = validId(a.task);
+    if (knownRole && named) keyed.push(a);
+    else unkeyed.push(a);
+    if (!named || !validId(a.id) || !validId(a.agent) || ids.has(a.id) || !validTrialState(a.state))
       problems.push(invalidTrial);
     ids.add(a.id);
     if (a.state === 'running') problems.push(running);
     if (involved(a)) used.add(a.agent);
   }
-  const latest = latestTrials(work.attempts);
-  const ready = currentDependencies(work.attempts, latest, targetId);
+  const latest = latestTrials(keyed);
+  const ready = currentDependencies(keyed, latest, targetId);
   for (const a of latest.values()) if (!ready.has(a.id)) problems.push(stale);
-  return { latest, ready, used };
+  // 最新試行と判定できない検査も、帰属を確認できる応答と所見は残す。
+  const checkAttempts = [...latest.values(), ...unkeyed].filter(a => checks.includes(a.role));
+  return { checkAttempts, ready, used };
 }
 
 // 追加の分担検査で必須の全体検査を置き換えない。
@@ -104,9 +110,10 @@ function groupRoleReplies(work, roles, checkAttempts, inventory, problems, recor
 }
 
 function checkRoleEvidence({ work, targetId, roles, findingDispositions },
-  { latest, ready, used, inventory, independentAgents, findings, problems, recorded }) {
+  { checkAttempts, ready, used, inventory, independentAgents, findings, problems, recorded }) {
   const causes = new Set();
-  const checkAttempts = [...latest.values()].filter(a => checks.includes(a.role));
+  // 作業を識別できない検査の担当は、別の役でも独立性を確認できない。
+  const unnamed = new Set(checkAttempts.filter(a => !validId(a.task)).map(a => a.agent));
   checkRequiredRoles(checkAttempts, inventory, problems);
   if (inventory && (!Array.isArray(roles) || roles.length !== checkAttempts.length))
     problems.push(wrongTrialCount);
@@ -121,25 +128,31 @@ function checkRoleEvidence({ work, targetId, roles, findingDispositions },
       problems.push(noEvidence(name)); continue;
     }
     let complete = completeReport(r);
+    const uncertain = unnamed.has(r.agent);
+    const independent = !uncertain && !used.has(r.agent);
     if (inventory) {
       if (!inventory.collect(name, r)) complete = false;
-      if (!complete || !ready.has(last.id) || used.has(r.agent)) inventory.missing(name);
+      if (!complete || !ready.has(last.id) || !independent) inventory.missing(name);
     } else if (Array.isArray(r.findings)) {
       for (const [index, f] of r.findings.entries()) {
         if (!validRoleFinding(f)) complete = false;
         else if (findingDispositions !== undefined) findings.set(last.id + ':' + (index + 1), f);
       }
     }
-    if (last.state !== 'completed' || used.has(r.agent)) {
+    // 旧形式は従来の予約順を保つ。作業名の欠落で順序が定まらない担当だけは
+    // 独立性と切り離して帰属できた重大所見を残す。
+    if (!inventory && findingDispositions === undefined && last.state === 'completed' && complete &&
+        (independent || uncertain)) {
+      for (const f of r.findings) if (f.severity === 'major') causes.add(JSON.stringify([f.location,f.condition]));
+    }
+    if (last.state !== 'completed' || !independent) {
       problems.push(noEvidence(name)); continue;
     }
     used.add(r.agent);
     if (!complete) {
       problems.push(unchecked(name)); continue;
     }
-    if (!inventory && findingDispositions === undefined) {
-      for (const f of r.findings) if (f.severity === 'major') causes.add(JSON.stringify([f.location,f.condition]));
-    } else if (ready.has(last.id)) independentAgents.set(last.id, r.agent);
+    if (ready.has(last.id)) independentAgents.set(last.id, r.agent);
   }
   if (causes.size) problems.push('重大所見 ' + causes.size + ' 件');
 }
@@ -151,7 +164,7 @@ function collectReviews(input, context, problems) {
   const attempts = Array.isArray(saved) ? saved.filter(ledgerRecord) : [];
   if (!Array.isArray(saved) || attempts.length !== saved.length) problems.push(invalidTrial);
   const work = { ...input.work, attempts };
-  const { latest, ready, used } = reviewTrials(work, context.mode, targetId, problems);
+  const { checkAttempts, ready, used } = reviewTrials(work, context.mode, targetId, problems);
   const findings = new Map();
   const inventory = context.mode !== 'four-source' || Object.hasOwn(work, 'editBase') || Object.hasOwn(input, 'reviews')
     ? reviewInventory(work, context, targetId, input.reviews, findings, problems) : null;
@@ -164,7 +177,7 @@ function collectReviews(input, context, problems) {
       }
     }
   } else {
-    checkRoleEvidence({ ...input, work }, { latest, ready, used, inventory, independentAgents, findings, problems,
+    checkRoleEvidence({ ...input, work }, { checkAttempts, ready, used, inventory, independentAgents, findings, problems,
       recorded: context.recorded });
   }
   inventory?.carryForward();

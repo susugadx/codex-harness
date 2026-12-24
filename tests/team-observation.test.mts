@@ -1,7 +1,7 @@
 import type { Counts } from '../scripts/lib/usage-measurement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runObservation } from './helpers/observation-cli.mjs';
+import { runObservation } from './helpers/observation-cli.mts';
 import { reserve, settle } from '../scripts/lib/work.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { present, observeComparison, counterRows, eventRows, field, arrayField,

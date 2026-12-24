@@ -1,19 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeTeam } from '../scripts/lib/team-observation.mjs';
-import { key, makeRecord, input, plan, comparisonInput, matched } from './helpers/team-observation-fixture.mjs';
+import { present, observeComparison, type Sample, key, makeRecord, input,
+  plan, comparisonInput, matched } from './helpers/team-observation-fixture.mts';
 
 test('adverse quality comparisons require equal follow-up; actual regressions block adoption', () => {
   const records = matched();
   records[1].measurement.quality.followupMs = 2000;
   records[1].measurement.quality.regressions = 1;
-  const unmatchedWindow = observeTeam(comparisonInput(records, plan));
+  const unmatchedWindow = observeComparison(comparisonInput(records, plan));
   assert.equal(unmatchedWindow.comparison.quality, 'unconfirmed');
   assert.equal(unmatchedWindow.candidate, null);
   for (const record of records) Object.assign(record.measurement.quality, {
     followupMs: 1000, regressions: 1, reopened: 1, severity: 'major',
   });
-  const equalRegression = observeTeam(comparisonInput(records, plan));
+  const equalRegression = observeComparison(comparisonInput(records, plan));
   assert.equal(equalRegression.comparison.quality, 'regression-present');
   assert.equal(equalRegression.candidate, null);
 });
@@ -21,7 +21,7 @@ test('adverse quality comparisons require equal follow-up; actual regressions bl
 test('an explicit failed gate remains visible even with target confirmation and no matched pair', () => {
   const record = makeRecord('no-baseline', 80, 20, 'B');
   record.measurement.quality.requiredChecks = 'failed';
-  const result = observeTeam(comparisonInput([record], plan)).comparison;
+  const result = observeComparison(comparisonInput([record], plan)).comparison;
   assert.equal(result.matched, 0);
   assert.equal(result.quality, 'gate-failed');
 });
@@ -30,14 +30,14 @@ test('gates fail before cohort deterioration, even with complete matched pairs',
   const records = matched();
   records[1].measurement.interventions = 8;
   for (const record of records) record.measurement.quality.requiredChecks = 'failed';
-  let result = observeTeam(comparisonInput(records, plan));
+  let result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.quality, 'gate-failed');
   assert.equal(result.comparison.cohorts[0].quality, 'gate-failed');
   assert.equal(result.candidate, null);
   for (const record of records.filter(record => record.measurement.arm === 'B')) {
     record.measurement.quality.requiredChecks = 'passed';
   }
-  result = observeTeam(comparisonInput(records, plan));
+  result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.quality, 'gate-failed');
   assert.equal(result.candidate, null);
 });
@@ -46,7 +46,7 @@ test('a failed baseline gate suppresses a candidate arising from another matched
   const records = matched();
   records[0].measurement.quality.requiredChecks = 'failed';
   records[3].measurement.interventions = 2;
-  const result = observeTeam(comparisonInput(records, plan));
+  const result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.quality, 'gate-failed');
   assert.equal(result.candidate, null);
 });
@@ -54,17 +54,17 @@ test('a failed baseline gate suppresses a candidate arising from another matched
 test('the same adverse evidence produces one candidate key across observation scopes', () => {
   const records = matched();
   records[1].measurement.interventions = 1;
-  const team = observeTeam(comparisonInput(records, plan));
-  const project = observeTeam({ ...input(records), scopeId: key('one-project'), comparison: plan });
+  const team = observeComparison(comparisonInput(records, plan));
+  const project = observeComparison({ ...input(records), scopeId: key('one-project'), comparison: plan });
   assert.notEqual(team.key, project.key);
-  assert.equal(team.candidate.key, project.candidate.key);
+  assert.equal(present(team.candidate).key, present(project.candidate).key);
 });
 
 test('known unresolved major regressions stay with the original work', () => {
   const records = matched();
   const quality = records[1].measurement.quality;
   Object.assign(quality, { severity: 'major', regressions: 1 });
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   for (const flag of [undefined, true]) {
     quality.unresolvedMajor = flag;
     const result = evaluate();
@@ -78,7 +78,7 @@ test('known unresolved major regressions stay with the original work', () => {
   const unassigned = makeRecord('outstanding-major');
   unassigned.measurement.arm = null;
   unassigned.measurement.quality.unresolvedMajor = true;
-  const unrelatedPair = observeTeam(comparisonInput([...records, unassigned], plan));
+  const unrelatedPair = observeComparison(comparisonInput([...records, unassigned], plan));
   assert.equal(unrelatedPair.comparison.unresolvedMajor, true);
   assert.equal(unrelatedPair.candidate, null);
 });
@@ -89,7 +89,7 @@ test('a regression on both arms stays visible alongside increased interventions'
     Object.assign(record.measurement.quality, { regressions: 1, severity: 'minor' });
   }
   records[1].measurement.interventions = 1;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const shared = evaluate();
   assert.equal(shared.comparison.quality, 'regression-present');
   assert.equal(shared.comparison.regressionsPresent, true);
@@ -110,7 +110,7 @@ test('resolved severity alone is not evidence of a regression or reopening', () 
     Object.assign(record.measurement.quality, { severity: 'major', unresolvedMajor: false, regressions: 0, reopened: 0 });
   }
   records[1].measurement.interventions = 1;
-  const result = observeTeam(comparisonInput(records, plan));
+  const result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.quality, 'worsened');
   assert.equal(result.comparison.regressionsPresent, false);
   assert.equal(result.comparison.sharedRegression, false);
@@ -120,7 +120,7 @@ test('resolved severity alone is not evidence of a regression or reopening', () 
 test('candidate blockers retain adverse observations from other matched work', () => {
   const records = matched();
   records[3].measurement.interventions = 3;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const normal = evaluate();
   assert.equal(normal.comparison.adverseEvidence.length, 2);
   assert.ok(normal.candidate);
@@ -143,7 +143,7 @@ test('a candidate requires known major-finding status for its matched pair', () 
   const records = matched();
   records[1].measurement.interventions = 1;
   const quality = records[1].measurement.quality;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const normal = evaluate();
   assert.ok(normal.candidate);
   delete quality.severity;
@@ -155,16 +155,16 @@ test('a candidate requires known major-finding status for its matched pair', () 
   records[3].measurement.interventions = 2;
   const anotherPair = evaluate();
   assert.ok(anotherPair.candidate);
-  assert.notEqual(anotherPair.candidate.key, normal.candidate.key);
+  assert.notEqual(present(anotherPair.candidate).key, present(normal.candidate).key);
   records[3].measurement.interventions = 0;
   quality.unresolvedMajor = false;
-  assert.equal(evaluate().candidate.key, normal.candidate.key);
+  assert.equal(present(evaluate().candidate).key, present(normal.candidate).key);
 });
 
 test('regressions confirmed in shorter tracking windows still block a separate candidate', () => {
   const records = matched();
   records[3].measurement.interventions = 3;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const normal = evaluate();
   assert.ok(normal.candidate);
   for (const record of records.slice(0, 2)) {
@@ -184,22 +184,22 @@ test('a candidate key identifies one adverse pair regardless of other pairs in s
   const extra = [makeRecord('a-3', 80, 20), makeRecord('b-3', 56, 14, 'B')];
   extra[1].measurement.match = extra[0].measurement.match;
   extra[1].measurement.interventions = 2;
-  const evaluate = (works, scope) => observeTeam({ ...input(works), scopeId: key(scope), comparison: plan });
+  const evaluate = (works: Sample[], scope: string) => observeComparison({ ...input(works), scopeId: key(scope), comparison: plan });
   const first = evaluate(records, 'first-project');
   const second = evaluate([...records.slice(2), ...extra], 'second-project');
   const expanded = evaluate([...records, ...extra], 'all-projects');
   assert.equal(expanded.comparison.adverseEvidence.length, 4);
-  assert.notEqual(first.candidate.key, second.candidate.key);
-  const selected = [first, second].find(report => report.candidate.key === expanded.candidate.key);
+  assert.notEqual(present(first.candidate).key, present(second.candidate).key);
+  const selected = [first, second].find(report => present(report.candidate).key === present(expanded.candidate).key);
   assert.ok(selected);
-  assert.deepEqual(expanded.candidate.evidence.slice(1), selected.candidate.evidence.slice(1));
-  assert.equal(expanded.candidate.evidence.length, 3);
+  assert.deepEqual(present(expanded.candidate).evidence.slice(1), present(selected.candidate).evidence.slice(1));
+  assert.equal(present(expanded.candidate).evidence.length, 3);
 });
 
 test('measured operator burden remains visible when follow-up is incomplete', () => {
   const records = matched();
   records[1].measurement.interventions = 3;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const baseline = evaluate();
   assert.ok(baseline.candidate);
   for (const followupMs of [null, 500]) {
@@ -213,8 +213,8 @@ test('measured operator burden remains visible when follow-up is incomplete', ()
   const distinct = evaluate();
   assert.equal(distinct.comparison.adverseEvidence.length, 4);
   assert.ok(distinct.candidate);
-  assert.notEqual(distinct.candidate.key, baseline.candidate.key);
-  assert.ok(distinct.candidate.evidence.slice(1).every(id => !baseline.candidate.evidence.includes(id)));
+  assert.notEqual(present(distinct.candidate).key, present(baseline.candidate).key);
+  assert.ok(present(distinct.candidate).evidence.slice(1).every(id => !present(baseline.candidate).evidence.includes(id)));
 });
 
 test('an unconfirmed other-plan reference cannot hide a known gate failure', () => {
@@ -224,18 +224,18 @@ test('an unconfirmed other-plan reference cannot hide a known gate failure', () 
   const candidate = makeRecord('other-plan-b63', 56, 14, 'B63');
   candidate.measurement.match = baseline.measurement.match;
   baseline.measurement.quality.requiredChecks = 'failed';
-  const evaluate = () => observeTeam(comparisonInput([...main, baseline, candidate], plan));
-  assert.equal(evaluate().comparison.overall.reduction, 0.3);
+  const evaluate = () => observeComparison(comparisonInput([...main, baseline, candidate], plan));
+  assert.equal(evaluate().comparison.overall?.reduction, 0.3);
   assert.ok(evaluate().candidate);
   const alterations = [['category', 'harness'], ['category', null], ['difficulty', 'specified'],
-    ['acceptedTarget', key('unconfirmed-other-target')], ['acceptedAt', 205]];
+    ['acceptedTarget', key('unconfirmed-other-target')], ['acceptedAt', 205]] as const;
   for (const [attribute, changed] of alterations) {
     const original = candidate.measurement[attribute];
-    candidate.measurement[attribute] = changed;
+    Object.assign(candidate.measurement, { [attribute]: changed });
     const result = evaluate();
     assert.equal(result.comparison.quality, 'gate-failed');
-    assert.equal(result.comparison.overall.reduction, null);
+    assert.equal(result.comparison.overall?.reduction, null);
     assert.equal(result.candidate, null);
-    candidate.measurement[attribute] = original;
+    Object.assign(candidate.measurement, { [attribute]: original });
   }
 });

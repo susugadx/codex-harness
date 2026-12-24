@@ -9,7 +9,8 @@ import { writeFileSync, readFileSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resume } from '../scripts/lib/resume.mjs';
 import { fixture, fix, parent, workId } from './helpers/edit-fixture.mjs';
-import { readLedger } from '../scripts/lib/work.mjs';
+import { sha256 } from '../scripts/lib/target.mjs';
+import { readLedger, resumeLedger } from '../scripts/lib/work.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/resume.mjs', import.meta.url));
 const mandate = { actor: 'owner', lead: 'owner', order: 1, instruction: 'owner1',
@@ -57,6 +58,68 @@ test('別の端末も同じ進捗を読み、同時通知で同じ担当の再�
   assert.throws(() => f.change('claim', safe, decision));
   assert.ok(f.change('claim', safe, { ...decision, decision: '2' }).claimed);
   assert.equal(readLedger(f.dir).attempts.length, 1);
+});
+
+const reverseKeys = object => Object.fromEntries(Object.entries(object).reverse());
+
+test('試行のキー順だけが変われば旧トークンを失効させ、再照合後に一度だけ再開できる', t => {
+  const f = setup(t);
+  resumeLedger(f.dir, workId, work => ({ ...work, attempts: work.attempts.map(reverseKeys) }));
+  const seen = f.run('show');
+  assert.notEqual(seen.token, f.init.token);
+  assert.notEqual(seen.holdToken, f.init.holdToken);
+  assert.throws(() => f.change('hold', f.init, { token: f.init.holdToken, hold: 'user' }));
+  assert.throws(() => f.change('claim', f.init, decision));
+  assert.ok(f.change('claim', seen, decision).claimed);
+  const pending = f.run('show');
+  assert.throws(() => f.change('claim', pending, { ...decision, decision: '2' }));
+  f.change('resolve', pending, { claim: seen.token, idle: true, outcome: 'finished' });
+  f.collect(f.ticket);
+  assert.equal(f.run('show').state, 'completed');
+});
+
+test('旧記録は保存時のキー順で照合し、追跡先変更後は入れ子のキー順も問わない', t => {
+  const f = setup(t);
+  const path = join(f.dir, 'continuation.json');
+  const { record } = JSON.parse(readFileSync(path));
+  const { state, ...source } = f.ticket.attempt;
+  record.source = sha256(JSON.stringify(source));
+  const legacy = JSON.stringify({ record, checksum: sha256(JSON.stringify(record)) });
+  writeFileSync(path, legacy);
+  assert.equal(f.run('show').record.source, record.source);
+  const reorder = () => resumeLedger(f.dir, workId, work => ({ ...work, attempts: work.attempts.map(reverseKeys) }));
+  reorder();
+  assert.throws(() => f.run('show'));
+  assert.equal(readFileSync(path, 'utf8'), legacy);
+  reorder();
+  f.collect(f.ticket);
+  f.start(fix);
+  // 将来追加される試行情報を含む台帳を模す。
+  const file = join(f.dir, 'work.json');
+  const ledger = readLedger(f.dir);
+  ledger.attempts[1].extra = [{ z: 1, a: 2 }];
+  writeFileSync(file, JSON.stringify(ledger));
+  const next = f.change('follow', f.run('show'), { idle: true, newAttempt: fix.id, newAgent: fix.agent });
+  resumeLedger(f.dir, workId, work => {
+    const trial = work.attempts[1];
+    trial.extra = trial.extra.map(reverseKeys);
+    work.attempts[1] = reverseKeys(trial);
+    return work;
+  });
+  assert.equal(f.run('show', { attempt: fix.id }).record.source, next.record.source);
+  ledger.attempts[1].extra[0].a = 3;
+  writeFileSync(file, JSON.stringify(ledger));
+  assert.throws(() => f.run('show', { attempt: fix.id }));
+});
+
+test('試行の値や所有パスの配列順が変わったら照合できない', t => {
+  const f = setup(t);
+  for (const change of [{ task: 'other' }, { writes: [...parent.writes].reverse() }]) {
+    const ledger = readLedger(f.dir);
+    ledger.attempts[0] = { ...f.ticket.attempt, ...change };
+    writeFileSync(join(f.dir, 'work.json'), JSON.stringify(ledger));
+    assert.throws(() => f.run('show'));
+  }
 });
 
 test('回収・統括交代・試行変更後も仕事内の古い判断では確保できない', t => {

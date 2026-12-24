@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  advisor, fixture, get, investigator, policy, put, qa, readState, rejected, repository, reviewer,
+  advisor, fixture, get, investigator, policy, put, qa, readRelease, readState, rejected, repository, reviewer,
   roleText, run, skill, snapshot, stateFile, succeeded, windows, worker,
-} from './helpers/distribution.mjs';
+} from './helpers/distribution.mts';
 
 test('two-role installation upgrades to five and restores exact previous bytes', (t) => {
   const f = fixture(t);
@@ -15,7 +15,7 @@ test('two-role installation upgrades to five and restores exact previous bytes',
   const old = roleText('harness-qa').replaceAll('\n', '\r\n');
   put(f.destination, qa, old);
   succeeded(run(f, ['-Mode', 'Apply']));
-  const release = JSON.parse(get(repository, 'distribution/manifest.json'));
+  const release = readRelease();
   f.manifest.version = release.version;
   for (const role of release.artifacts.filter(a => a.kind === 'role')) {
     if (!f.manifest.artifacts.some(a => a.id === role.id)) {
@@ -31,8 +31,9 @@ test('two-role installation upgrades to five and restores exact previous bytes',
   assert.deepEqual(snapshot(f.destination), before);
   rmSync(path.join(f.destination, worker));
   const plan = succeeded(run(f));
+  assert.ok(typeof plan.planDigest === 'string');
   assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, 5);
-  assert.deepEqual(succeeded(run(f, ['-Mode', 'Verify'])).roleFiles.sort(), [advisor, investigator, qa, reviewer, worker]);
+  assert.deepEqual(succeeded(run(f, ['-Mode', 'Verify'])).roleFiles?.sort(), [advisor, investigator, qa, reviewer, worker]);
   assert.equal(succeeded(run(f, ['-Mode', 'Restore'])).writes, 5);
   assert.equal(get(f.destination, qa), old);
   assert.equal(get(f.destination, reviewer), roleText('harness-reviewer'));
@@ -45,14 +46,16 @@ test('initial conflicts permit zero writes and Apply checks prior plan digest fo
   const before = snapshot(f.destination);
   const blocked = run(f, ['-Mode', 'Apply']);
   rejected(blocked, 'Conflict');
-  assert.equal(blocked.files.find(({ path }) => path === reviewer).reason, 'unmanaged-content-at-destination');
+  assert.equal(blocked.files?.find(({ path }) => path === reviewer)?.reason, 'unmanaged-content-at-destination');
   assert.deepEqual(snapshot(f.destination), before);
   rmSync(path.join(f.destination, reviewer));
 
   const plan = succeeded(run(f));
+  assert.ok(typeof plan.planDigest === 'string');
   put(f.source, 'policy/windows/AGENTS.md', 'updated source\n');
   rejected(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest]), 'PlanChanged');
   const refreshed = succeeded(run(f));
+  assert.ok(typeof refreshed.planDigest === 'string');
   put(f.destination, policy, 'updated source\r\n');
   rejected(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', refreshed.planDigest]), 'PlanChanged');
   assert.equal(existsSync(path.join(f.destination, stateFile)), false);
@@ -64,6 +67,7 @@ test('UTF-8 line endings preserve existing bytes and unlisted or malformed text 
   const original = '規約\r\n既定\r\n';
   put(f.destination, policy, original);
   const plan = succeeded(run(f, ['-Scope', 'Policy']));
+  assert.ok(plan.files);
   assert.equal(plan.files[0].status, 'Adopt');
   assert.equal(plan.files[0].equivalentLineEndings, true);
   assert.equal(succeeded(run(f, ['-Scope', 'Policy', '-Mode', 'Apply'])).writes, 0);
@@ -72,9 +76,10 @@ test('UTF-8 line endings preserve existing bytes and unlisted or malformed text 
   put(f.destination, policy, '規約\n既定\n');
   const verify = run(f, ['-Scope', 'Policy', '-Mode', 'Verify']);
   rejected(verify, 'Conflict');
-  assert.equal(verify.files[0].reason, 'destination-changed-since-apply');
+  assert.equal(verify.files?.[0]?.reason, 'destination-changed-since-apply');
 
   const skillArtifact = f.manifest.artifacts.find(({ kind }) => kind === 'skill');
+  assert.ok(skillArtifact);
   skillArtifact.files.push('reference.md.backup', 'invalid.md');
   f.save();
   put(f.source, 'skills/example-skill/reference.md.backup', 'lines\n');
@@ -83,6 +88,7 @@ test('UTF-8 line endings preserve existing bytes and unlisted or malformed text 
   put(f.destination, '.agents/skills/example-skill/invalid.md', Buffer.from([0xff, 0x0d, 0x0a]));
   const conflict = run(f, ['-Scope', 'Skills']);
   rejected(conflict, 'Conflict');
+  assert.ok(conflict.files);
   const differences = conflict.files.filter(({ status }) => status === 'Conflict');
   assert.equal(differences.length, 2);
   assert.ok(differences.every(({ equivalentLineEndings }) => !equivalentLineEndings));
@@ -152,7 +158,8 @@ test('rejects personal, out-of-scope roots, invalid ownership paths and transpla
   }), 'Error', 'destination-root-overlaps-personal-settings');
   rejected(run(f, ['-Mode', 'Apply'], { destination: f.destination + path.sep + '..' }),
     'Error', 'unsafe-destination-root-component');
-  const assets = f.manifest.artifacts.find(({ kind }) => kind === 'skill').files;
+  const assets = f.manifest.artifacts.find(({ kind }) => kind === 'skill')?.files;
+  assert.ok(assets);
   assets.push('../outside.md');
   f.save();
   rejected(run(f, ['-Mode', 'Apply']), 'Error', 'manifest-invalid-file');

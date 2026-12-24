@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
-import { inventory, selectAssets } from './helpers/distribution-inventory.mjs';
+import { test, type TestContext } from 'node:test';
+import { inventory, selectAssets } from './helpers/distribution-inventory.mts';
 import {
-  advisor, get, investigator, newSandbox, put, qa, rejected, repository, reviewer, run, snapshot,
+  advisor, get, investigator, newSandbox, put, qa, readRelease, rejected, repository, reviewer, run, snapshot,
   stateFile, succeeded, worker,
-} from './helpers/distribution.mjs';
+} from './helpers/distribution.mts';
 
 test('production manifest inventories 30 skills, policy, five roles and their provenance', () => {
-  const manifest = JSON.parse(get(repository, 'distribution/manifest.json'));
+  const manifest = readRelease();
   const { candidates, declared } = inventory(repository, manifest);
   assert.deepEqual(declared, candidates, 'distribution manifest and managed source files differ');
   assert.equal(manifest.version, '0.5.0');
   for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author', 'issue-driven-development',
     'post-implementation-impact-recovery', 'post-implementation-refactor', 'strict-diff-review',
     'test-boundary-refactor', 'test-coverage-improvement'])
-    assert.equal(manifest.artifacts.find(a => a.id === id).origin, 'harnessRelease');
+    assert.equal(manifest.artifacts.find(a => a.id === id)?.origin, 'harnessRelease');
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.origins.cloudflare.revision, '60147cbb773649eadca89cee92b4e0caf02234b4');
-  assert.equal(manifest.origins.cloudflare.license, 'Apache-2.0');
-  assert.match(get(repository, manifest.origins.cloudflare.notice), /Apache License/);
-  assert.match(manifest.origins.harnessBaseline.revision, /^[0-9a-f]{40}$/);
+  assert.equal(manifest.cloudflare.revision, '60147cbb773649eadca89cee92b4e0caf02234b4');
+  assert.equal(manifest.cloudflare.license, 'Apache-2.0');
+  assert.match(get(repository, manifest.cloudflare.notice), /Apache License/);
+  assert.match(manifest.baselineRevision, /^[0-9a-f]{40}$/);
 
   const skills = manifest.artifacts.filter(({ kind }) => kind === 'skill');
   const skillDirectories = readdirSync(path.join(repository, 'skills'), { withFileTypes: true })
@@ -37,7 +37,7 @@ test('production manifest inventories 30 skills, policy, five roles and their pr
   assert.deepEqual(roles.map(({ id }) => id).sort(),
     ['harness-design-advisor', 'harness-investigator', 'harness-qa', 'harness-reviewer', 'harness-worker']);
   for (const { sourceRoot, files, origin } of manifest.artifacts) {
-    assert.ok(manifest.origins[origin]);
+    assert.ok(manifest.origins.get(origin));
     for (const file of files) assert.ok(statSync(path.join(repository, sourceRoot, file)).isFile());
   }
   for (const { id, sourceRoot, files } of roles) {
@@ -48,7 +48,7 @@ test('production manifest inventories 30 skills, policy, five roles and their pr
   }
 });
 
-function inventoryFixture(t) {
+function inventoryFixture(t: TestContext) {
   const { root } = newSandbox(t);
   const rules = 'scripts/HarnessDistribution.Paths.ps1';
   put(root, rules, get(repository, rules));
@@ -114,8 +114,8 @@ test('skill inventory detects same-count substitutions, missing sources and dupl
 
 test('distribution path classification distinguishes managed names, exclusions and classifier failure', t => {
   const { root } = newSandbox(t);
-  const role = name => ({ source: name, relative: name, destination: '.codex/agents/' + name, kind: 'Roles' });
-  const ref = name => ({ source: name, relative: name, destination: '.agents/skills/example-skill/' + name, kind: 'Skills' });
+  const role = (name: string) => ({ source: name, relative: name, destination: '.codex/agents/' + name, kind: 'Roles' } as const);
+  const ref = (name: string) => ({ source: name, relative: name, destination: '.agents/skills/example-skill/' + name, kind: 'Skills' } as const);
   assert.deepEqual(selectAssets(repository, [role('aux.toml'), role('aux-bot.toml'),
     ref('refs./x.md'), ref('refs /x.md'), ref('refs/x.md'), ref('refs/x.backup')]),
   ['aux-bot.toml', 'refs/x.md', 'refs/x.backup']);
@@ -146,6 +146,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   const plan = succeeded(run(f));
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
+  assert.ok(plan.files && typeof plan.planDigest === 'string');
   assert.equal(plan.files.length, 394);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
@@ -154,6 +155,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
 
   assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, plan.files.length);
   const verify = succeeded(run(f, ['-Mode', 'Verify']));
+  assert.ok(verify.files && verify.skillEntrypoints && verify.roleFiles);
   assert.equal(verify.skillEntrypoints.length, 30);
   const reviewSkill = '.agents/skills/strict-diff-review';
   const entry = get(f.destination, reviewSkill + '/SKILL.md');

@@ -8,16 +8,17 @@ import { test } from 'node:test';
 import {
   command, fixture, get, policy, put, qa, readState, rejected, reviewer, roleText, run,
   skill, snapshot, succeeded, windows,
-} from './helpers/distribution.mjs';
+} from './helpers/distribution.mts';
 
-async function hold(script) {
+async function hold(script: string) {
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   const child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]);
   const closed = once(child, 'close');
   let output = '';
-  child.stderr.on('data', (data) => { output += data; });
+  child.stderr.on('data', (data: Buffer) => { output += data; });
   try {
     for await (const data of child.stdout) {
+      assert.ok(Buffer.isBuffer(data));
       output += data;
       if (output.includes('READY')) {
         return async () => {
@@ -40,14 +41,14 @@ test('rejects links on source and destination ancestors and the journal path', (
   put(outside, 'SKILL.md', 'outside sentinel');
   const outsideBefore = snapshot(outside);
   const linkedDestination = path.join(f.root, 'link');
-  const linkDirectory = (from, to) => symlinkSync(from, to, windows ? 'junction' : 'dir');
+  const linkDirectory = (from: string, to: string) => symlinkSync(from, to, windows ? 'junction' : 'dir');
   linkDirectory(outside, linkedDestination);
   rejected(run(f, ['-Mode', 'Apply'], { destination: linkedDestination }), 'Error', 'link-or-reparse-point');
   mkdirSync(path.join(f.destination, '.agents'), { recursive: true });
   linkDirectory(outside, path.join(f.destination, '.agents/skills'));
   const destinationConflict = run(f, ['-Mode', 'Apply']);
   rejected(destinationConflict, 'Conflict');
-  assert.equal(destinationConflict.files.find(({ path }) => path === skill).reason, 'link-or-reparse-point');
+  assert.equal(destinationConflict.files?.find(({ path }) => path === skill)?.reason, 'link-or-reparse-point');
   assert.equal(existsSync(path.join(f.destination, qa)), false);
 
   const sourceDirectory = path.join(f.source, 'skills/example-skill');
@@ -56,7 +57,7 @@ test('rejects links on source and destination ancestors and the journal path', (
   linkDirectory(outside, sourceDirectory);
   const sourceConflict = run(f, ['-Mode', 'Apply']);
   rejected(sourceConflict, 'Conflict');
-  assert.equal(sourceConflict.files.find(({ path }) => path === skill).reason, 'link-or-reparse-point');
+  assert.equal(sourceConflict.files?.find(({ path }) => path === skill)?.reason, 'link-or-reparse-point');
   mkdirSync(path.join(f.destination, 'backups'));
   linkDirectory(outside, path.join(f.destination, 'backups/harness-sync'));
   rejected(run(f, ['-Mode', 'Apply']), 'Error', 'link-or-reparse-point');
@@ -97,7 +98,7 @@ test('an actual Windows sharing violation rolls back earlier file changes', { sk
     rejected(failed, 'TransactionFailed');
     assert.equal(failed.recovery, 'RolledBack');
     assert.equal(failed.recoveryWrites, 1);
-    assert.equal(failed.failure.path, reviewer);
+    assert.equal(failed.failure?.path, reviewer);
     assert.equal(get(f.destination, policy), '規約\n既定\n');
     assert.equal(get(f.destination, reviewer), roleText('harness-reviewer'));
     assert.equal(readState(f.destination).history.length, 1);
@@ -122,7 +123,7 @@ test('Apply and Restore preserve pre-existing staging files without a journal', 
 });
 
 // 試験用のコピーだけで指定した書き込みと履歴確定の間を停止する。
-async function interrupt(f,mode,first) {
+async function interrupt(f: ReturnType<typeof fixture>, mode: 'Apply' | 'Restore', first: string) {
   const script = 'scripts/HarnessDistribution.Transaction.ps1';
   const original = get(f.source,script);
   const needle = 'Set-SyncManagedFile $Root $change';
@@ -137,6 +138,7 @@ async function interrupt(f,mode,first) {
   let output = '';
   try {
     for await (const data of child.stdout) {
+      assert.ok(Buffer.isBuffer(data));
       output += data;
       if (output.includes('READY')) break;
     }
@@ -157,11 +159,15 @@ test('Restore refers to history within the state limit and can be interrupted an
   succeeded(run(f,['-Mode','Apply']));
   await interrupt(f,'Restore',policy);
   const state = readState(f.destination);
+  assert.ok(state.pending);
   assert.equal(state.pending.mode,'Restore');
+  assert.ok('paths' in state.pending && Array.isArray(state.pending.paths)
+    && state.pending.paths.every((item: unknown) => typeof item === 'string'));
   assert.ok(state.pending.paths.includes(policy));
   assert.ok(!existsSync(path.join(f.destination,policy)));
   const plan = run(f);
   rejected(plan,'PendingRecovery');
+  assert.ok(typeof plan.planDigest === 'string');
   const recovery = succeeded(run(f,['-Mode','Recover','-Scope','All','-ExpectedPlanDigest',plan.planDigest]));
   assert.equal(recovery.recovery,'Recovered');
   assert.equal(get(f.destination,policy),'x'.repeat(24*1024));
@@ -179,12 +185,13 @@ test('Plan rejects a Linux FIFO before opening it', {skip:process.platform !== '
   assert.equal(spawnSync('mkfifo',[path.join(f.destination,policy)]).status,0);
   const plan = run(f,['-Scope','Policy']);
   rejected(plan,'Conflict');
-  assert.equal(plan.files[0].reason,'path-is-not-a-regular-file');
+  assert.equal(plan.files?.[0]?.reason,'path-is-not-a-regular-file');
 });
 
 test('a killed Apply leaves a journal, Plan stays read-only and explicit recovery reverses the partial transaction', { timeout: 90000 }, async (t) => {
   const f = fixture(t);
   const artifact = f.manifest.artifacts.find(({ kind }) => kind === 'skill');
+  assert.ok(artifact);
   const first = '.agents/skills/example-skill/references/a-000.md';
   for (let index = 0; index < 150; index += 1) {
     const name = `references/a-${String(index).padStart(3, '0')}.md`;
@@ -194,12 +201,13 @@ test('a killed Apply leaves a journal, Plan stays read-only and explicit recover
   f.save();
   await interrupt(f,'Apply',first.replace('000','001'));
   assert.ok(existsSync(path.join(f.destination, first)));
-  assert.equal(readState(f.destination).pending.mode, 'Apply');
+  assert.equal(readState(f.destination).pending?.mode, 'Apply');
   assert.equal(readState(f.destination).history.length, 0);
   put(f.destination, 'backups/harness-sync/stage.tmp', 'not part of the interrupted operation');
   const partial = snapshot(f.destination);
   const pending = run(f);
   rejected(pending, 'PendingRecovery');
+  assert.ok(typeof pending.planDigest === 'string');
   assert.match(pending.planDigest,/^[0-9a-f]{64}$/);
   const recover = ['-Mode','Recover','-Scope','All','-ExpectedPlanDigest',pending.planDigest];
   rejected(run(f,['-Mode','Apply','-Scope','Policy','-ExpectedPlanDigest','0'.repeat(64)]),'PendingRecovery');
@@ -218,20 +226,21 @@ test('a killed Apply leaves a journal, Plan stays read-only and explicit recover
   assert.deepEqual(snapshot(f.destination),edited);
   rejected(conflict, 'Conflict');
   assert.equal(conflict.recovery, 'Blocked');
-  assert.equal(conflict.files.find(({ path }) => path === first).reason, 'destination-changed-during-interruption');
+  assert.equal(conflict.files?.find(({ path }) => path === first)?.reason, 'destination-changed-during-interruption');
   assert.equal(get(f.destination, first), 'a post-interruption hand edit');
-  assert.equal(readState(f.destination).pending.mode, 'Apply');
+  assert.equal(readState(f.destination).pending?.mode, 'Apply');
 
   put(f.destination, first, 'fixture-0\n');
   const recovered = succeeded(run(f,recover));
   assert.equal(recovered.recovery, 'Recovered');
   assert.ok(!existsSync(path.join(f.destination, first)));
   const plan = succeeded(run(f));
+  assert.ok(typeof plan.planDigest === 'string');
   const applied = succeeded(run(f, ['-Mode', 'Apply','-ExpectedPlanDigest',plan.planDigest]));
   assert.equal(get(f.destination, 'backups/harness-sync/stage.tmp'), 'not part of the interrupted operation');
   assert.equal(applied.writes, 154);
   const verified = succeeded(run(f, ['-Mode', 'Verify']));
-  assert.equal(verified.files.length, 154);
+  assert.equal(verified.files?.length, 154);
   assert.equal(readState(f.destination).history.length, 1);
   assert.equal(readState(f.destination).pending, null);
 });

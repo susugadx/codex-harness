@@ -4,8 +4,6 @@
     "module": "NodeNext",
     "types": ["node"],
     "strict": true,
-    "allowJs": true,
-    "checkJs": false,
     "noEmit": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,

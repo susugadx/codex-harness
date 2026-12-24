@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, include = ['scripts/**/*.mts', 'tests/**/*.mts']) {
   const temporary = resolve(tmpdir());
   const cwd = mkdtempSync(join(temporary, 'harness-types-'));
   t.after(() => {
@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
   put('tsconfig.json', JSON.stringify({
     extends: resolve(import.meta.dirname, '../tsconfig.json'),
     compilerOptions: { types: [], lib: ['es5'] },
-    include: ['scripts/**/*.mts', 'tests/**/*.mts'],
+    include,
   }));
   const check = (expected: RegExp | null, ...args: string[]) => {
     const script = resolve(import.meta.dirname, '../scripts/check-types.mts');
@@ -58,14 +58,41 @@ test('手書きの本体を上書きせず、テストの同名併存も拒否�
   const { cwd, put, check } = fixture(t);
   const original = '// Generated from survey\nexport const data = 1;';
   put('scripts/data.mjs', original);
-  put('tests/data.test.mts', "import { data } from '../scripts/data.mjs';");
-  put('tests/other.test.mjs', '');
-  check(null);
-  put('tests/data.test.mjs', '');
-  check(/同名.*tests\/data\.test\.mjs/);
   put('scripts/data.mts', 'export const data = 2;');
+  put('tests/data.test.mts', "import { data } from '../scripts/data.mjs';");
   check(/手書き.*scripts\/data\.mjs/, '--write');
   assert.equal(readFileSync(join(cwd, 'scripts/data.mjs'), 'utf8'), original);
+  unlinkSync(join(cwd, 'scripts/data.mjs'));
+  put('tests/data.test.mjs', '');
+  check(/同名.*tests\/data\.test\.mjs/, '--write');
+  assert.equal(existsSync(join(cwd, 'scripts/data.mjs')), false);
+});
+
+test('生成元の表示がない孤立した JS も本体・テスト・補助で検出する', t => {
+  const { cwd, put, check } = fixture(t);
+  put('scripts/data.mts', 'export const data = 1;');
+  for (const file of ['scripts/lib/old.mjs', 'tests/old.test.mjs', 'tests/helpers/old.js',
+    'scripts/old.cjs', 'scripts/.generated/old.mjs']) {
+    put(file, '// old');
+    const diagnostics = check(/生成元がありません/, '--write');
+    assert.ok(diagnostics.includes(file), diagnostics);
+    assert.equal(readFileSync(join(cwd, file), 'utf8'), '// old');
+    assert.equal(existsSync(join(cwd, 'scripts/data.mjs')), false);
+    unlinkSync(join(cwd, file));
+  }
+  check(null, '--write');
+  check(null);
+});
+
+test('テストと補助を型検査対象から外すと生成を止める', t => {
+  const { cwd, put, check } = fixture(t, ['scripts/**/*.mts']);
+  put('scripts/data.mts', 'export const data = 1;');
+  put('tests/data.test.mts', '');
+  put('tests/helpers/data.mts', '');
+  const diagnostics = check(/型検査の対象外/, '--write');
+  assert.match(diagnostics, /tests\/data\.test\.mts/);
+  assert.match(diagnostics, /tests\/helpers\/data\.mts/);
+  assert.equal(existsSync(join(cwd, 'scripts/data.mjs')), false);
 });
 
 test('別の正本の生成物やハードリンクを上書きしない', t => {

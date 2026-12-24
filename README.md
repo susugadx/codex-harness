@@ -188,9 +188,9 @@ Codex Cloud で必要な案件固有の手順や制約は、各プロジェク�
 日常利用は Node.js 22 で固定 SHA の `.mjs` をそのまま実行できる。本体と依存先は従来どおり同じコミットの原本と照合する。以下はハーネスの開発時だけ行う。
 
 1. `npm ci --ignore-scripts` で lock に固定した開発用依存を取得する。
-2. 本体を初めて移行するときは `scripts/` の手書き `.mjs` を同じ場所の `.mts` に改名し、本体への import は `.mjs` のままにする。`npm run build` で生成した同名の `.mjs` も Git に含める。先頭に生成元の表示がない手書きファイルは自動で上書きしない。
-3. テストと補助は `.mts` に改名して直接実行する。移行済みの補助への import は `.mts` に更新する。本体には実際に使う `.mjs` からアクセスする。検査専用の `scripts/check-types.mts` とテストには生成物を残さない。
-4. `npm run check` は書き込まずに型と生成物を検査する。`npm test --silent` は `tests/*.test.{mjs,mts}` を一度に実行する。未移行の JavaScript は[移行期間の扱い](docs/adr-daily.md#typescript-への段階移行)を参照。
+2. 本体は `scripts/` の `.mts` を編集し、`npm run build` で生成した同名の `.mjs` と一緒に Git に含める。削除・改名時は旧生成物も確認して取り除く。生成元が異なるファイルや手書きの JS は自動で上書きしない。
+3. テストと補助は `tests/` の `.mts` を直接実行する。本体への import は日常利用と同じ `.mjs`、試験補助への import は `.mts` を使う。検査専用の `scripts/check-types.mts` とテスト・補助には生成物を残さない。
+4. `npm run check` は書き込まずに `scripts/` と `tests/` の全 `.mts` の型と生成物を照合する。`npm test --silent` は `tests/*.test.mts` を実行する。[生成物を追跡する理由と復元方法](docs/adr-daily.md#typescript-への段階移行)も参照。
 
 - 小さな修正も[実装とテストの構造確認](AGENTS.md#実装とテストの構造確認)を通す。バグ修正では失敗を示すテストと正常対照を用意し、挙動を決めている箇所で直す。共有契約を変えるときは、その値を使う表示・実行や手動・自動の経路を確認する。
 - 挙動を保つリファクタリングは、変更前後に同じテストを走らせて確かめる。

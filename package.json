@@ -4,7 +4,7 @@
   "scripts": {
     "check": "node scripts/check-types.mts",
     "build": "node scripts/check-types.mts --write",
-    "test": "node --test --test-reporter=tap \"tests/*.test.{mjs,mts}\""
+    "test": "node --test --test-reporter=tap \"tests/*.test.mts\""
   },
   "devDependencies": {
     "@types/node": "22.20.8",

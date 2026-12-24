@@ -1,3 +1,6 @@
+# 開発用の型検査・生成ツール
+/node_modules/
+
 # 端末の棚卸し、配布時の退避、評価の実行結果
 /docs/codex-harness-inventory-design.md
 /local/

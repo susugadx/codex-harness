@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run check
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -33,4 +35,4 @@ jobs:
         shell: pwsh
         run: |
           try { [Threading.Mutex]::new($false, [guid]::NewGuid().ToString()).Dispose() } catch { exit 1 }
-      - run: node --test --test-reporter=tap "tests/*.test.mjs"
+      - run: npm test --silent

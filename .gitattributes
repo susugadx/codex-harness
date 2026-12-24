@@ -1,0 +1,2 @@
+scripts/**/*.mjs text eol=lf
+*.mts text eol=lf

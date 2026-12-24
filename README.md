@@ -199,10 +199,11 @@ Codex Cloud で必要な案件固有の手順や制約は、各プロジェク�
 
 ## Skills の採用方針
 
-[配布対象](distribution/manifest.json)は現在30件。自作23件（Windows から取り込んだ21件と、追加した `design-review`、`issue-driven-development`）と [Cloudflare の7件](#cloudflare-の-skills)を管理する。
+[配布対象](distribution/manifest.json)は現在31件。自作24件（Windows から取り込んだ21件と、追加した `design-review`、`issue-driven-development`、`skill-evaluation`）と [Cloudflare の7件](#cloudflare-の-skills)を管理する。
 
 | 依頼 | 共通リポジトリで管理する Skill |
 | --- | --- |
+| Skills や共通手順の変更で実装漏れ・過剰な停止・手戻りが減るか、同じ課題で比較したい | [skill-evaluation](skills/skill-evaluation/SKILL.md) |
 | Issue に要求をまとめたい。指定の Issue から着手・再開し、成果や保留を判断したい | [issue-driven-development](skills/issue-driven-development/SKILL.md) |
 | 現状コードを点検したい。リポジトリ全体、または指定したパッケージ・機能に問題があるか知りたい | [repo-risk-audit](skills/repo-risk-audit/SKILL.md) |
 | 壁打ち・実装前・修正方針の検討で、具体案の弱点や撤回条件、代替案を確かめたい | [design-review](skills/design-review/SKILL.md) |

@@ -29,8 +29,8 @@ def pinned_origin(manifest):
 def validate():
     runner = CliRunner()
     skills = sorted((ROOT / "skills").glob("*/SKILL.md"))
-    if len(skills) != 30:
-        raise ValueError("30 managed Skills expected")
+    if len(skills) != 31:
+        raise ValueError("31 managed Skills expected")
     normal, exceptions = 0, 0
     for file in skills:
         result = runner.invoke(main, ["validate", str(file.parent)])

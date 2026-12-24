@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "textExtensions": [
     ".md",
     ".yaml",
@@ -447,7 +447,7 @@
     {
       "kind": "skill",
       "id": "go-concurrency-lifecycle",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -465,7 +465,7 @@
     {
       "kind": "skill",
       "id": "go-state-lifecycle-change",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -540,7 +540,7 @@
     {
       "kind": "skill",
       "id": "preparatory-refactor",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -590,7 +590,7 @@
     {
       "kind": "skill",
       "id": "security-boundary-change",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
@@ -599,11 +599,22 @@
     {
       "kind": "skill",
       "id": "shared-contract-change",
-      "origin": "harnessBaseline",
+      "origin": "harnessRelease",
       "files": [
         "SKILL.md"
       ],
       "sourceRoot": "skills/shared-contract-change"
+    },
+    {
+      "kind": "skill",
+      "id": "skill-evaluation",
+      "origin": "harnessRelease",
+      "files": [
+        "SKILL.md",
+        "references/cases.md",
+        "references/grading.md"
+      ],
+      "sourceRoot": "skills/skill-evaluation"
     },
     {
       "kind": "skill",

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finish, readLedger, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
+import { finish, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { evidence, fix, fixture, parent, workId } from './helpers/edit-fixture.mjs';
+import { attemptAt, evidence, fix, fixture, parent, readWork, workId, type Writer } from './helpers/edit-fixture.mts';
 
 test('委任先の回収と停止後の引取。成果物は別 task で編集予約を使わない', t => {
   const { root, dir, put, git, start, check, collect, target } = fixture(t);
-  const worker = { ...parent, agent: 'dev', role: 'worker' };
+  const worker = { ...parent, agent: 'dev', role: 'worker' } satisfies Writer;
   const take = { ...fix, takeover: worker.id };
   start(worker);
   const ticket = check(worker);
@@ -32,13 +32,13 @@ test('委任先の回収と停止後の引取。成果物は別 task で編集�
   put('src/new', 'recovered');
   git('add', 'src/new');
   collect(next);
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 test('引取担当が一部を変更して再停止したら、古い依存も再確認する', t => {
   const { dir, put, git, start, check, collect, target, completeSurvey } = fixture(t);
   completeSurvey({ id: 'survey' });
-  const worker = { ...parent, role: 'worker', agent: 'dev', dependsOn: ['survey'] };
+  const worker = { ...parent, role: 'worker', agent: 'dev', dependsOn: ['survey'] } satisfies Writer;
   start(worker);
   const ticket = check(worker);
   put('src/b', 'pending\nmessage');
@@ -58,13 +58,13 @@ test('引取担当が一部を変更して再停止したら、古い依存も�
   assert.throws(() => start({ ...retry, writes: ['a'] }), /ownership/);
   start(retry);
   collect(check(retry));
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
   completeSurvey({ id: 'new', kind: 'fix', progress: sha256('new') });
   assert.throws(target, /ownership/);
   const confirm = { ...fix, id: 'confirm', progress: sha256('confirm'), dependsOn: ['new'] };
   start(confirm);
   collect(check(confirm), 'completed', sha256('verified after takeover'));
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 test('初めから変更のない停止には編集の引取を求めない', t => {
@@ -76,12 +76,12 @@ test('初めから変更のない停止には編集の引取を求めない', t 
     settle(w, fix.id, 'completed');
     return w;
   });
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 test('引取先が編集せず再停止した場合も、元の担当の変更を次の担当に渡す', t => {
   const { dir, put, git, start, check, collect, target } = fixture(t);
-  const worker = { ...parent, role: 'worker', agent: 'dev', writes: ['src/b'] };
+  const worker = { ...parent, role: 'worker', agent: 'dev', writes: ['src/b'] } satisfies Writer;
   start(worker);
   const ticket = check(worker);
   put('src/b', 'pending');
@@ -91,7 +91,7 @@ test('引取先が編集せず再停止した場合も、元の担当の変更�
   const takeover = { ...fix, takeover: worker.id, writes: ['src/b'] };
   start(takeover);
   collect(check(takeover), 'stopped');
-  assert.equal(readLedger(dir).attempts[1].state, 'stopped');
+  assert.equal(attemptAt(readWork(dir), 1).state, 'stopped');
   assert.throws(target, /ownership/);
 
   const next = { ...fix, id: 'again', progress: sha256('check stopped handoff') };
@@ -103,5 +103,5 @@ test('引取先が編集せず再停止した場合も、元の担当の変更�
   const recovered = { ...next, writes: ['src/b'] };
   start(recovered);
   collect(check(recovered));
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });

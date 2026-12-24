@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { editSnapshot, sha256 } from '../scripts/lib/target.mjs';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
-import { fix, fixture, parent } from './helpers/edit-fixture.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
+import { fix, fixture, parent } from './helpers/edit-fixture.mts';
 
 test('追跡ファイルの外部変換は比較前に保留し、無関係な設定では止めない', t => {
   const { git, put, start, check, collect, target } = fixture(t);
@@ -25,7 +25,7 @@ test('追跡ファイルの外部変換は比較前に保留し、無関係な�
 test('親に変換設定がなくても子の外部変換を起動する前に保留する', t => {
   const { root, git, put } = fixture(t);
   git('init', '-q', '--template=', 'child');
-  const child = (...args) => git('-C', 'child', ...args);
+  const child = (...args: string[]) => git('-C', 'child', ...args);
   put('child/.gitattributes', 'a filter=sample\n');
   put('child/a', 'old');
   child('add', '.gitattributes', 'a');
@@ -74,7 +74,10 @@ test('当初と同じ index でも予約前と範囲外の相殺を見逃さな�
     if (before) {
       assert.throws(() => start(parent), /ownership/);
       assert.throws(() => target(['src/new']), /ownership/);
-    } else assert.throws(() => collect(ticket), /ownership/);
+    } else {
+      assert.ok(ticket);
+      assert.throws(() => collect(ticket), /ownership/);
+    }
   }
 });
 

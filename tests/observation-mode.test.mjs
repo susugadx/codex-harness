@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { directRecord, runObservation } from './helpers/observation-cli.mjs';
 import { batch, job, project, targetId } from './helpers/observation-work-fixture.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { externalReviews } from './helpers/review-input.mjs';
+import { externalReviews } from './helpers/review-input.mts';
 import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
 import { observeWorkRecords, projectLedger, reprojectFourSource } from '../scripts/lib/work-observation.mjs';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
 import { directRecord, runObservation } from './helpers/observation-cli.mjs';
 import { newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';

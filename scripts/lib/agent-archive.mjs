@@ -152,7 +152,7 @@ function decide(root, directory, command, input, rows, context) {
     requireCheck(planning || command === 'prepare', 'invalid-command');
     fields(input, [...keys, 'live', 'confirmation', 'evidence', ...(planning ? [] : ['approval', 'before'])], 'invalid-input');
     requireCheck(reservations.every(row => !row.active &&
-        row.scratch?.phase !== 'creating' && row.scratch?.phase !== 'deleting'), 'reservation-pending');
+        (!row.scratch || (row.scratch.phase !== 'creating' && row.scratch.phase !== 'deleting'))), 'reservation-pending');
     const childInfo = checkChild(input, context);
     const completed = checkFinish(input, context);
     const display = checkResume(directory, completed);
@@ -178,7 +178,7 @@ export function archiveCommand(root, directory, command, input) {
         requireCheck(ledgerRecord(input), 'invalid-input');
         const store = unlinkedPath(root, { kind: 'directory' });
         const dir = unlinkedPath(directory, { kind: 'directory' });
-        return withReservations(store, (rows, save) => withTrial(dir, input, save, (context) => decide(store, dir, command, input, rows, context)));
+        return withReservations(store, (rows, save) => withTrial(dir, input, save, context => decide(store, dir, command, input, rows, context)));
     }
     catch (error) {
         const code = ledgerRecord(error) ? error.code : null;

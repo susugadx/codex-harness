@@ -14,9 +14,10 @@ async function run() {
         chunks.push(chunk);
     }
     const json = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-    return archiveCommand(spaceRoot(), directory, command, JSON.parse(json));
+    const input = JSON.parse(json);
+    return archiveCommand(spaceRoot(), directory, command, input);
 }
 const result = await run().catch(() => ({ status: 'hold', reason: 'invalid-input' }));
 console.log(JSON.stringify(result));
-if (result.status === 'hold' || result.verified === false)
+if (result.status === 'hold' || ('verified' in result && result.verified === false))
     process.exitCode = 2;

@@ -11,7 +11,7 @@ test('空きから既存予約と新規予定を引いた後の各境界と、�
     [20, 'warn', 'limit'],
     [10, 'limit', 'hold'],
     [5, 'hold', 'recover'],
-  ]) {
+  ] as const) {
     const free = (threshold + 7) * GiB;
     assert.deepEqual(spaceLevel(free, 3 * GiB, 4 * GiB), { remainingBytes: threshold * GiB, level: at });
     assert.deepEqual(spaceLevel(free - 1, 3 * GiB, 4 * GiB), { remainingBytes: threshold * GiB - 1, level: below });

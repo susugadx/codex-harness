@@ -9,7 +9,7 @@ import { sha256 } from '../scripts/lib/target.mjs';
 import { finish, readLedger, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
 import { ledgerRecord, list } from '../scripts/lib/work-trials.mjs';
 import { externalReviews } from './helpers/review-input.mts';
-import { setup } from './helpers/space.mjs';
+import { setup } from './helpers/space.mts';
 
 const parent = '11111111-1111-4111-8111-111111111111';
 const child = '22222222-2222-4222-8222-222222222222';
@@ -20,6 +20,23 @@ const before = {
 };
 const after = { ...before, proof: sha256('after'), mcp: 3, committedBytes: 4000, privateResidentBytes: 3010 };
 const operation = { child, outcome: 'archived', proof: sha256('result') };
+
+type Reply = ReturnType<typeof archiveCommand>;
+
+function candidate(reply: Reply) {
+  assert.equal(reply.status, 'candidate');
+  return reply;
+}
+
+function prepared(reply: Reply) {
+  assert.equal(reply.status, 'prepared');
+  return reply;
+}
+
+function held(reply: Reply) {
+  assert.equal(reply.status, 'hold');
+  return reply.reason;
+}
 
 function readAttempts(dir: string) {
   const work = readLedger(dir);
@@ -62,22 +79,23 @@ function fixture(t: TestContext, host = setup(t), workId = 'Example', running = 
 test('終了済み一件に承認と実測を結び、別仕事からも中断再送を拒む', t => {
   const { call, prepare, result, host, dir } = fixture(t);
   const other = fixture(t, host, 'Other');
-  const { plan } = call('plan');
-  const alternative = other.call('plan');
+  const { plan } = candidate(call('plan'));
+  const alternative = candidate(other.call('plan'));
   assert.match(plan, /^[a-f0-9]{64}$/);
   assert.notEqual(alternative.plan, plan);
-  const { receipt } = call('prepare', prepare(plan));
+  const { receipt } = prepared(call('prepare', prepare(plan)));
   assert.match(receipt, /^[a-f0-9]{64}$/);
-  assert.equal(call('prepare', prepare(plan)).reason, 'already-prepared');
-  assert.equal(other.call('prepare', other.prepare(alternative.plan)).reason, 'already-prepared');
-  assert.equal(other.call('record', other.result(receipt)).reason, 'receipt-required');
-  assert.equal(call('record', result(sha256('wrong'))).reason, 'receipt-required');
+  assert.equal(held(call('prepare', prepare(plan))), 'already-prepared');
+  assert.equal(held(other.call('prepare', other.prepare(alternative.plan))), 'already-prepared');
+  assert.equal(held(other.call('record', other.result(receipt))), 'receipt-required');
+  assert.equal(held(call('record', result(sha256('wrong')))), 'receipt-required');
   const report = call('record', result(receipt));
+  assert.equal(report.status, 'recorded');
   assert.equal(report.verified, true);
   assert.deepEqual(report.delta, { mcp: -1, committedBytes: -4192, privateResidentBytes: 10 });
   assert.deepEqual(report.preserved, { history: true, review: true, otherWork: true });
-  assert.equal(call('record', result(receipt)).reason, 'already-recorded');
-  assert.equal(call('plan').reason, 'already-recorded');
+  assert.equal(held(call('record', result(receipt))), 'already-recorded');
+  assert.equal(held(call('plan')), 'already-recorded');
   assert.equal(readAttempts(dir).length, 2);
 });
 
@@ -85,7 +103,7 @@ test('completed でも起動の一意性、公式機能、実行・書込終了�
   const { request, call, prepare } = fixture(t);
   const { live } = request;
   const match = live.matches[0];
-  const valid = prepare(call('plan').plan);
+  const valid = prepare(candidate(call('plan')).plan);
   for (const change of [
     { actor: child }, { matches: [] }, { matches: [match, match] }, { matches: [{ ...match, kind: 'chat' }] },
     { matches: [{ ...match, agent: 'other' }] }, { matches: [{ ...match, child: parent }] },
@@ -96,18 +114,18 @@ test('completed でも起動の一意性、公式機能、実行・書込終了�
     assert.equal(call('plan', { ...request, live: changed }).status, 'hold');
     assert.equal(call('prepare', { ...valid, live: changed }).status, 'hold');
   }
-  assert.equal(call('plan', { ...request, attempt: 'build' }).reason, 'trial-unavailable');
-  assert.equal(call('plan', { ...request, child: child.replace('2', 'A') }).reason, 'identity-unverified');
-  assert.equal(call('plan', { ...request, live: { ...live, capability: 'none' } }).reason, 'unsupported');
-  assert.equal(call('prepare', { ...valid, approval: true }).reason, 'approval-required');
-  assert.equal(call('prepare', { ...valid, before: { ...before, mcp: null } }).reason, 'baseline-required');
+  assert.equal(held(call('plan', { ...request, attempt: 'build' })), 'trial-unavailable');
+  assert.equal(held(call('plan', { ...request, child: child.replace('2', 'A') })), 'identity-unverified');
+  assert.equal(held(call('plan', { ...request, live: { ...live, capability: 'none' } })), 'unsupported');
+  assert.equal(held(call('prepare', { ...valid, approval: true })), 'approval-required');
+  assert.equal(held(call('prepare', { ...valid, before: { ...before, mcp: null } })), 'baseline-required');
   assert.equal(call('prepare', valid).status, 'prepared');
 });
 
 test('終了判定と統合・受入、承認した対象、準備直前の仕事全体の予約を照合する', t => {
   const { task, call, request, prepare } = fixture(t);
   const { evidence, confirmation } = request;
-  const valid = prepare(call('plan').plan);
+  const valid = prepare(candidate(call('plan')).plan);
   for (const change of [
     { tests: [] }, { findingDispositions: undefined }, { outstanding: ['rework'] },
     { workDigest: sha256('old') }, { work: {} }, { reviews: { ...evidence.reviews, head: '7'.repeat(40) } },
@@ -115,13 +133,13 @@ test('終了判定と統合・受入、承認した対象、準備直前の仕�
   ]) assert.equal(call('prepare', { ...valid, evidence: { ...evidence, ...change } }).status, 'hold');
   for (const name of Object.keys(confirmation))
     assert.equal(call('prepare', { ...valid, confirmation: { ...confirmation, [name]: true } }).status, 'hold');
-  assert.equal(call('prepare', { ...valid, confirmation: { ...confirmation, accepted: sha256('new') } }).reason,
+  assert.equal(held(call('prepare', { ...valid, confirmation: { ...confirmation, accepted: sha256('new') } })),
     'approval-required');
-  const { generation } = task.start(512);
-  assert.equal(call('prepare', valid).reason, 'reservation-pending');
+  const { generation } = task.started(512);
+  assert.equal(held(call('prepare', valid)), 'reservation-pending');
   task.end(generation);
-  assert.equal(call('prepare', valid).reason, 'approval-required');
-  assert.equal(call('prepare', prepare(call('plan').plan)).status, 'prepared');
+  assert.equal(held(call('prepare', valid)), 'approval-required');
+  assert.equal(call('prepare', prepare(candidate(call('plan')).plan)).status, 'prepared');
 });
 
 test('終了時の残件一覧を省略できる通常判定でも、整理には明示した空配列を求める', t => {
@@ -131,9 +149,9 @@ test('終了時の残件一覧を省略できる通常判定でも、整理に�
   assert.ok(work);
   assert.equal(finish({ ...rest, work }).status, '技術完了・受け入れ待ち');
   const missing = { ...rest, workDigest };
-  const valid = prepare(call('plan').plan);
-  assert.equal(call('plan', { ...request, evidence: missing }).reason, 'finish-required');
-  assert.equal(call('prepare', { ...valid, evidence: missing }).reason, 'finish-required');
+  const valid = prepare(candidate(call('plan')).plan);
+  assert.equal(held(call('plan', { ...request, evidence: missing })), 'finish-required');
+  assert.equal(held(call('prepare', { ...valid, evidence: missing })), 'finish-required');
   assert.equal(call('prepare', valid).status, 'prepared');
 });
 
@@ -143,26 +161,28 @@ test('初回から表示が違う対象や先端不明なら保留し、終了�
   const display = { reviewRound: 1, head, targetId, hold: null };
   const show = (change: object) => writeFileSync(file, JSON.stringify({ ...display, ...change }));
   show({});
-  const valid = prepare(call('plan').plan);
+  const valid = prepare(candidate(call('plan')).plan);
   const changes = [{ targetId: sha256('new') }, { head: '8'.repeat(40) }, { head: null }, { head: undefined }];
   const actual = changes.map(change => {
     show(change);
-    return [call('plan').status, call('prepare', valid).reason];
+    return [call('plan').status, held(call('prepare', valid))];
   });
   assert.deepEqual(actual, changes.map(() => ['hold', 'dashboard-hold']));
   show({});
-  const { receipt } = call('prepare', valid);
-  assert.equal(call('record', result(receipt)).verified, true);
+  const { receipt } = prepared(call('prepare', valid));
+  const recorded = call('record', result(receipt));
+  assert.equal(recorded.status, 'recorded');
+  assert.equal(recorded.verified, true);
 });
 
 test('実行中、排他中、再開追跡中、手動表示で保留中の対象は残す', t => {
-  assert.equal(fixture(t, setup(t), 'Active', true).call('plan').reason, 'trial-unavailable');
+  assert.equal(held(fixture(t, setup(t), 'Active', true).call('plan')), 'trial-unavailable');
   for (const [file, reason] of [['parent.lock', 'busy-or-existing'], ['continuation.started', 'resume-tracked'],
     ['continuation.pending', 'resume-tracked'], ['dashboard-current.json', 'dashboard-hold']]) {
     const { call, dir, prepare } = fixture(t);
-    const input = prepare(call('plan').plan);
+    const input = prepare(candidate(call('plan')).plan);
     writeFileSync(join(dir, file), JSON.stringify({ reviewRound: 1, head, targetId, hold: 'user' }));
-    assert.equal(call('prepare', input).reason, reason);
+    assert.equal(held(call('prepare', input)), reason);
   }
 });
 
@@ -173,20 +193,21 @@ test('欠測、影響、応答不明、取り消しでは減少しても成功�
     { ...after, scope: sha256('other-scope') }, { ...after, proof: before.proof },
   ]) {
     const { call, prepare, result } = fixture(t);
-    const { receipt } = call('prepare', prepare(call('plan').plan));
+    const { receipt } = prepared(call('prepare', prepare(candidate(call('plan')).plan)));
     const report = call('record', { ...result(receipt), after: change });
     assert.equal(report.status, 'recorded');
     assert.equal(report.verified, false);
   }
   for (const outcome of ['cancelled', 'unknown', 'failed', 'archived']) {
     const { call, prepare, dir, key, result } = fixture(t);
-    const { receipt } = call('prepare', prepare(call('plan').plan));
+    const { receipt } = prepared(call('prepare', prepare(candidate(call('plan')).plan)));
     const resume = () => resumeLedger(dir, key.workId, work => {
       reserve(work, { id: 'next', task: 'next', role: 'parent', agent: 'lead' }, 6);
       return work;
     });
     if (outcome === 'archived') resume();
     const report = call('record', { ...result(receipt), operation: { ...operation, outcome } });
+    assert.equal(report.status, 'recorded');
     assert.equal(report.verified, false);
     if (outcome !== 'archived') resume();
     const last = readAttempts(dir).at(-1);
@@ -198,7 +219,7 @@ test('欠測、影響、応答不明、取り消しでは減少しても成功�
 test('発行後に再開記録や表示だけ変わったら結果を残し確認を保留する。ゼロ差は欠測と区別する', t => {
   for (const file of [null, 'continuation.started', 'dashboard-current.json', 'broken']) {
     const { dir, call, prepare, result } = fixture(t);
-    const { receipt } = call('prepare', prepare(call('plan').plan));
+    const { receipt } = prepared(call('prepare', prepare(candidate(call('plan')).plan)));
     if (file === 'broken') writeFileSync(join(dir, 'dashboard-current.json'), '{');
     else if (file) writeFileSync(join(dir, file), JSON.stringify({ reviewRound: 1, head, targetId, hold: null }));
     const report = call('record', { ...result(receipt), after: { ...before, proof: sha256('observed-again') } });
@@ -211,20 +232,20 @@ test('発行後に再開記録や表示だけ変わったら結果を残し確�
 
 test('発行途中の記録、共有リンクや残った結果を読み替えたり上書きしたりしない', t => {
   const { call, prepare, result, root } = fixture(t);
-  const input = prepare(call('plan').plan);
+  const input = prepare(candidate(call('plan')).plan);
   const file = join(root, 'agent-archive-' + sha256(child) + '.prepared.json');
   writeFileSync(file, '{');
-  assert.equal(call('prepare', input).reason, 'already-prepared');
+  assert.equal(held(call('prepare', input)), 'already-prepared');
   assert.equal(call('record', result(sha256('unknown'))).status, 'hold');
   assert.equal(readFileSync(file, 'utf8'), '{');
   const next = fixture(t);
-  const { receipt } = next.call('prepare', next.prepare(next.call('plan').plan));
+  const { receipt } = prepared(next.call('prepare', next.prepare(candidate(next.call('plan')).plan)));
   const shared = join(next.root, 'agent-archive-' + sha256(child) + '.prepared.json');
   linkSync(shared, shared + '.alias');
   assert.equal(next.call('record', next.result(receipt)).status, 'hold');
 });
 
-test('CLI は本人専用ホームの実台帳だけを使い、不正入力の本文を返さない', t => {
+function cli(t: TestContext) {
   const { dir, home, request, prepare, result } = fixture(t);
   const entry = fileURLToPath(new URL('../scripts/agent-archive.mjs', import.meta.url));
   const preload = 'import os from "node:os"; os.homedir = () => process.env.TEST_HOME;';
@@ -234,17 +255,37 @@ test('CLI は本人専用ホームの実台帳だけを使い、不正入力の�
       input: typeof input === 'string' ? input : JSON.stringify(input) });
     assert.equal(proc.status, exit, proc.stdout + proc.stderr);
     assert.equal(proc.stderr, '');
-    return JSON.parse(proc.stdout);
+    const reply: unknown = JSON.parse(proc.stdout);
+    assert.ok(ledgerRecord(reply));
+    return reply;
   };
+  return { request, prepare, result, run };
+}
+
+test('CLI は本人専用ホームの実台帳だけを使い、不正入力の本文を返さない', t => {
+  const { request, prepare, result, run } = cli(t);
   assert.deepEqual(run('plan', '{private', 2), { status: 'hold', reason: 'invalid-input' });
   if (process.platform !== 'win32') {
     assert.equal(run('plan', request, 2).reason, 'unsupported');
     return;
   }
   const { plan } = run('plan', request, 0);
+  assert.ok(typeof plan === 'string');
   const input = prepare(plan);
   const { receipt } = run('prepare', input, 0);
+  assert.ok(typeof receipt === 'string');
   assert.equal(run('prepare', input, 2).reason, 'already-prepared');
   assert.equal(run('record', result(receipt), 0).verified, true);
   assert.equal(run('prepare', input, 2).reason, 'already-recorded');
+});
+
+test('CLI は記録を保存しても操作の結果が不明なら終了値2を返す', { skip: process.platform !== 'win32' }, t => {
+  const { request, prepare, result, run } = cli(t);
+  const { plan } = run('plan', request, 0);
+  assert.ok(typeof plan === 'string');
+  const { receipt } = run('prepare', prepare(plan), 0);
+  assert.ok(typeof receipt === 'string');
+  const reply = run('record', { ...result(receipt), operation: { ...operation, outcome: 'unknown' } }, 2);
+  assert.equal(reply.status, 'recorded');
+  assert.equal(reply.verified, false);
 });

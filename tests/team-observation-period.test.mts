@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runObservation } from './helpers/observation-cli.mjs';
-import { newWork, reserve, settle } from '../scripts/lib/work.mjs';
+import { reserve, settle } from '../scripts/lib/work.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
-import { key, supportTarget, window, counts, makeRecord, addFailure, input, plan,
-  comparisonInput, matched, operational } from './helpers/team-observation-fixture.mjs';
+import { present, observeComparison, parseReport, key, supportTarget, window,
+  counts, makeRecord, addFailure, input, plan, comparisonInput, matched, operational } from './helpers/team-observation-fixture.mts';
 
 function runningRecord() {
   const record = makeRecord();
@@ -32,7 +32,7 @@ test('calendar periods use original cumulative intervals and count acceptance on
   assert.equal(day2.groups.product.byDifficulty.bounded.acceptedLifetimeTokens.median, 120);
   assert.equal(day2.stages.parent.starts, 0);
   assert.equal(day2.stages.parent.activeMs, null);
-  assert.equal(observeTeam(input([record])).usage.total.total, 120);
+  assert.equal(observeTeam(input([record])).usage.total?.total, 120);
 });
 
 test('post-acceptance trials do not change accepted lifetime; unmatched work retains human burden', () => {
@@ -44,12 +44,12 @@ test('post-acceptance trials do not change accepted lifetime; unmatched work ret
     rows: [{ id: key('follow-up-usage'), at: 165, counts: counts(15, 0, 5) }],
   } });
   const result = observeTeam(input([accepted]));
-  assert.equal(result.usage.total.total, 140);
-  assert.equal(result.works[0].acceptedLifetimeUsage.total.total, 120);
+  assert.equal(result.usage.total?.total, 140);
+  assert.equal(result.works[0].acceptedLifetimeUsage?.total?.total, 120);
   const after = observeTeam(input([accepted], { start: 150, end: 190 }));
   assert.equal(after.works[0].elapsedInPeriodMs, 10);
   assert.equal(after.works[0].elapsedThroughAcceptanceMs, null);
-  assert.equal(after.usage.total.total, 20);
+  assert.equal(after.usage.total?.total, 20);
   const failed = makeRecord('failed-work');
   failed.measurement.acceptedAt = null;
   failed.measurement.outcome = 'failed';
@@ -60,9 +60,9 @@ test('post-acceptance trials do not change accepted lifetime; unmatched work ret
   const burden = observeTeam(input([failed]));
   assert.equal(burden.works[0].evidence.interventions, 8);
   assert.equal(burden.works[0].evidence.transcriptions, 6);
-  assert.equal(burden.groups.product.byOutcome.failed.periodUsage.observed.total, 120);
-  assert.equal(burden.usage.observed.total, 120);
-  assert.equal(burden.usage.unattributed.observed.total, 30);
+  assert.equal(burden.groups.product.byOutcome.failed.periodUsage.observed?.total, 120);
+  assert.equal(burden.usage.observed?.total, 120);
+  assert.equal(burden.usage.unattributed.observed?.total, 30);
   assert.equal(burden.usage.total, null);
 });
 
@@ -74,20 +74,20 @@ test('the documented CLI input distinguishes an open snapshot from a complete la
   const trial = record.measurement.attempts[0];
   delete trial.activeMs;
   delete trial.waitingMs;
-  trial.usage.completeThrough = 145;
+  present(trial.usage).completeThrough = 145;
   assert.equal(observeTeam(input([record])).usage.total, null);
-  assert.equal(observeTeam(input([record], { start: 100, end: 145 })).usage.total.total, 120);
+  assert.equal(observeTeam(input([record], { start: 100, end: 145 })).usage.total?.total, 120);
 });
 
 test('an older event watermark does not become complete when the ledger closes the trial', () => {
   const record = makeRecord();
   const trial = record.measurement.attempts[0];
-  trial.usage.completeThrough = 135;
+  present(trial.usage).completeThrough = 135;
   const old = observeTeam(input([record]));
   assert.equal(old.usage.total, null);
   assert.ok(old.usage.reasons.includes('incomplete_coverage'));
-  trial.usage.completeThrough = 140;
-  assert.equal(observeTeam(input([record])).usage.total.total, 120);
+  present(trial.usage).completeThrough = 140;
+  assert.equal(observeTeam(input([record])).usage.total?.total, 120);
 });
 
 test('acceptance with no matching completed target remains separately unconfirmed', () => {
@@ -99,7 +99,7 @@ test('acceptance with no matching completed target remains separately unconfirme
   assert.equal(report.groups.product.accepted, 0);
   assert.equal(report.groups.product.unconfirmedAcceptances, 1);
   assert.equal(report.groups.product.byOutcome['acceptance-unconfirmed'].works, 1);
-  assert.equal(report.works[0].acceptedLifetimeUsage.total, null);
+  assert.equal(report.works[0].acceptedLifetimeUsage?.total, null);
 });
 
 test('an ongoing trial only contributes time observed in the measurement window', () => {
@@ -132,7 +132,7 @@ test('comparison checks conditions of a trial that started before acceptance and
   reserve(candidate.work, { id: 'straddled', role: 'worker', agent: 'worker' }, 140);
   settle(candidate.work, 'straddled', 'completed', 170);
   candidate.measurement.attempts.push({ id: 'straddled', targetId: supportTarget });
-  const compared = observeTeam(comparisonInput(records, plan));
+  const compared = observeComparison(comparisonInput(records, plan));
   assert.equal(compared.comparison.matched, 1);
   assert.equal(compared.comparison.quality, 'unconfirmed');
 });
@@ -145,7 +145,7 @@ test('later acceptance preserves the recorded work outcome for the earlier inter
   failed.measurement.acceptedAt = 225;
   const after = observeTeam(input([failed]));
   assert.deepEqual(after.groups.product.byOutcome, before.groups.product.byOutcome);
-  assert.equal(after.groups.product.byOutcome.failed.periodUsage.total.total, 120);
+  assert.equal(after.groups.product.byOutcome.failed.periodUsage.total?.total, 120);
 });
 
 test('uses verified events before the acceptance cutoff even when an attempt spans it', () => {
@@ -161,8 +161,8 @@ test('uses verified events before the acceptance cutoff even when an attempt spa
     ],
   } });
   const report = observeTeam(input([record]));
-  assert.equal(report.usage.total.total, 160);
-  assert.equal(report.works[0].acceptedLifetimeUsage.total.total, 130);
+  assert.equal(report.usage.total?.total, 160);
+  assert.equal(report.works[0].acceptedLifetimeUsage?.total?.total, 130);
 });
 
 test('dated historical outcomes survive after a current snapshot drops its provisional label', () => {
@@ -203,12 +203,12 @@ test('an instantaneous acceptance support trial is checked even though its event
         rows: [{ id: key(record.work.workId + '-instant'), at: 145, counts: counts(8, 0, 2) }],
       } });
   }
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   assert.equal(evaluate().comparison.matched, 0);
   for (const record of records) record.measurement.attempts[1].model = 'gpt-6.2-sol';
   const correct = evaluate();
   assert.equal(correct.comparison.matched, 2);
-  assert.equal(correct.comparison.overall.reduction, 0.3);
+  assert.equal(correct.comparison.overall?.reduction, 0.3);
 });
 
 test('closing a ledger run preserves the measured active and wait interval', () => {
@@ -237,17 +237,17 @@ test('a complete empty period has verified zero usage, unlike an unobserved peri
   const period = { start: 140, end: 150 };
   const complete = observeTeam(input([record], period));
   assert.equal(complete.works[0].accepted, true);
-  assert.equal(complete.usage.total.total, 0);
-  assert.equal(complete.usage.observed.input, 0);
+  assert.equal(complete.usage.total?.total, 0);
+  assert.equal(complete.usage.observed?.input, 0);
   const incomplete = observeTeam({ ...input([record], period), inventoryComplete: false });
   assert.equal(incomplete.usage.total, null);
   assert.ok(incomplete.usage.reasons.includes('inventory-unconfirmed'));
-  assert.equal(observeTeam(input([], period)).usage.total.total, 0);
+  assert.equal(observeTeam(input([], period)).usage.total?.total, 0);
 });
 
 test('a complete trial inventory establishes zero time for roles without trials', () => {
   const record = makeRecord();
-  const observed = stage => [stage.elapsedInPeriodMs, stage.activeMs, stage.waitingMs];
+  const observed = (stage: ReturnType<typeof observeTeam>['stages'][string]) => [stage.elapsedInPeriodMs, stage.activeMs, stage.waitingMs];
   const complete = observeTeam(input([record]));
   assert.deepEqual(observed(complete.stages.parent), [35, 20, 15]);
   assert.deepEqual(observed(complete.stages.worker), [0, 0, 0]);
@@ -264,8 +264,8 @@ test('work elapsed time includes a completion exactly at the period start', () =
   const work = atCompletion.works[0];
   assert.equal(work.elapsedInPeriodMs, 5);
   assert.equal(work.trials.length, 0);
-  assert.equal(atCompletion.usage.total.total, 0);
-  assert.equal(work.acceptedLifetimeUsage.total.total, 120);
+  assert.equal(atCompletion.usage.total?.total, 0);
+  assert.equal(work.acceptedLifetimeUsage?.total?.total, 120);
   const afterCompletion = observeTeam(input([record], { start: 141, end: 150 }));
   assert.equal(afterCompletion.works[0].elapsedInPeriodMs, 0);
 });
@@ -283,13 +283,13 @@ test('window inventory can establish zero while acceptance history is incomplete
   const record = makeRecord();
   record.measurement.inventoryComplete = false;
   const period = { start: 140, end: 150 };
-  const evaluate = complete => observeTeam({ ...input([record], period), inventoryComplete: complete });
+  const evaluate = (complete: boolean) => observeTeam({ ...input([record], period), inventoryComplete: complete });
   const complete = evaluate(true);
-  assert.equal(complete.usage.total.total, 0);
-  assert.equal(complete.works[0].usage.total.total, 0);
-  assert.equal(complete.groups.product.byDifficulty.bounded.periodUsage.total.total, 0);
-  assert.equal(complete.groups.product.byOutcome.accepted.periodUsage.total.total, 0);
-  assert.equal(complete.works[0].acceptedLifetimeUsage.total, null);
+  assert.equal(complete.usage.total?.total, 0);
+  assert.equal(complete.works[0].usage.total?.total, 0);
+  assert.equal(complete.groups.product.byDifficulty.bounded.periodUsage.total?.total, 0);
+  assert.equal(complete.groups.product.byOutcome.accepted.periodUsage.total?.total, 0);
+  assert.equal(complete.works[0].acceptedLifetimeUsage?.total, null);
   const incomplete = evaluate(false);
   assert.equal(incomplete.usage.total, null);
   assert.equal(incomplete.works[0].usage.total, null);
@@ -300,26 +300,26 @@ test('period workload and comparison coverage can be certified separately', () =
   const records = matched();
   records[1].measurement.interventions = 1;
   const request = input(records);
-  const baseline = observeTeam({ ...request, comparison: plan });
-  assert.equal(baseline.comparison.overall.reduction, 0.3);
+  const baseline = observeComparison({ ...request, comparison: plan });
+  assert.equal(baseline.comparison.overall?.reduction, 0.3);
   assert.ok(baseline.candidate);
-  const incompleteComparison = observeTeam({ ...request, comparison: { ...plan, inventoryComplete: false } });
+  const incompleteComparison = observeComparison({ ...request, comparison: { ...plan, inventoryComplete: false } });
   assert.deepEqual(incompleteComparison.usage, baseline.usage);
-  assert.equal(incompleteComparison.comparison.overall.reduction, null);
+  assert.equal(incompleteComparison.comparison.overall?.reduction, null);
   assert.deepEqual(incompleteComparison.comparison.adverseEvidence, baseline.comparison.adverseEvidence);
   assert.equal(incompleteComparison.candidate, null);
-  const incompletePeriod = observeTeam({ ...request, inventoryComplete: false,
+  const incompletePeriod = observeComparison({ ...request, inventoryComplete: false,
     comparison: { ...plan, inventoryComplete: true } });
   assert.equal(incompletePeriod.usage.total, null);
-  assert.equal(incompletePeriod.comparison.overall.reduction, 0.3);
-  assert.equal(incompletePeriod.candidate.key, baseline.candidate.key);
+  assert.equal(incompletePeriod.comparison.overall?.reduction, 0.3);
+  assert.equal(present(incompletePeriod.candidate).key, present(baseline.candidate).key);
   assert.throws(() => observeTeam({ ...request, comparison: { ...plan, inventoryComplete: 'true' } }),
     /invalid comparison plan/);
 });
 
 test('stage time preserves measured phase subtotals and trial coverage independently', () => {
   const record = makeRecord();
-  for (const [id, measurements] of [['active-only', { activeMs: 8 }], ['waiting-only', { waitingMs: 5 }]]) {
+  for (const [id, measurements] of [['active-only', { activeMs: 8 }], ['waiting-only', { waitingMs: 5 }]] as const) {
     reserve(record.work, { id, role: 'parent', task: id, agent: 'team-lead' }, 112);
     settle(record.work, id, 'completed', 132);
     record.measurement.attempts.push({ id, targetId: supportTarget, ...measurements });
@@ -345,8 +345,8 @@ test('stage time preserves measured phase subtotals and trial coverage independe
 test('unknown trial inventory holds exact phase totals without erasing recorded durations', () => {
   const record = makeRecord();
   record.measurement.inventoryComplete = false;
-  const evaluate = complete => observeTeam({ ...input([record]), inventoryComplete: complete });
-  const check = (phase, allowed) => {
+  const evaluate = (complete: boolean) => observeTeam({ ...input([record]), inventoryComplete: complete });
+  const check = (phase: ReturnType<typeof observeTeam>['stages'][string], allowed: boolean) => {
     assert.equal(phase.inventoryComplete, allowed);
     assert.equal(phase.elapsedInPeriodMs, allowed ? 35 : null);
     assert.equal(phase.elapsedObservedMs, 35);
@@ -380,8 +380,8 @@ test('accepted lifetime usage carries provenance from the day the work ran', () 
   assert.equal(day2.works[0].accepted, true);
   assert.deepEqual(day2.works[0].trials, []);
   assert.deepEqual(day2.usage.observationKeys, []);
-  assert.equal(day2.works[0].acceptedLifetimeUsage.total.total, 120);
-  assert.deepEqual(day2.works[0].acceptedLifetimeUsage.observationKeys, firstDayKeys);
+  assert.equal(day2.works[0].acceptedLifetimeUsage?.total?.total, 120);
+  assert.deepEqual(day2.works[0].acceptedLifetimeUsage?.observationKeys, firstDayKeys);
 });
 
 test('target-unconfirmed usage keeps its own provenance in the acceptance period', () => {
@@ -391,13 +391,13 @@ test('target-unconfirmed usage keeps its own provenance in the acceptance period
   const day1 = observeTeam(input([record], { start: 100, end: 140 }));
   const day2 = observeTeam(input([record], { start: 140, end: 150 }));
   const first = day1.usage.unattributed;
-  const received = day2.works[0].acceptedLifetimeUsage;
-  assert.equal(first.observed.total, 30);
+  const received = present(day2.works[0].acceptedLifetimeUsage);
+  assert.equal(first.observed?.total, 30);
   assert.equal(first.observationKeys.length, 1);
-  assert.deepEqual(first.observationKeys, day1.works[0].trials.find(trial => trial.role === 'worker').usage.observationKeys);
+  assert.deepEqual(first.observationKeys, day1.works[0].trials.find(trial => trial.role === 'worker')?.usage.observationKeys);
   assert.deepEqual(day2.works[0].trials, []);
   assert.equal(received.total, null);
-  assert.equal(received.unattributed.observed.total, 30);
+  assert.equal(received.unattributed.observed?.total, 30);
   assert.deepEqual(received.unattributed.observationKeys, first.observationKeys);
   assert.ok(received.observationKeys.every(key => !first.observationKeys.includes(key)));
   assert.deepEqual(received.byModel['gpt-6.2-sol'].observationKeys, received.observationKeys);
@@ -409,7 +409,7 @@ test('recorded outcomes appear on their own day without recharging earlier attem
   job.measurement.outcomeHistory = [
     { at: 300, outcome: 'stopped' }, { at: 200, outcome: 'failed' }, { at: 205, outcome: 'stopped' },
   ];
-  const day = (start, end) => observeTeam(input([job], { start, end }));
+  const day = (start: number, end: number) => observeTeam(input([job], { start, end }));
   assert.equal(day(100, 200).works[0].outcome, 'unknown');
   assert.equal(day(150, 200).works.length, 0);
   assert.equal(day(200, 205).works[0].outcome, 'failed');
@@ -420,15 +420,15 @@ test('recorded outcomes appear on their own day without recharging earlier attem
   assert.equal(only.works[0].elapsedInPeriodMs, null);
   assert.equal(only.groups.product.byOutcome.stopped.works, 1);
   assert.deepEqual(only.trends.cohorts[0].outcomes, { stopped: 1 });
-  assert.equal(only.usage.total.total, 0);
+  assert.equal(only.usage.total?.total, 0);
   assert.deepEqual(only.usage.observationKeys, []);
   assert.equal(day(300, 350).works[0].outcome, 'stopped');
   assert.deepEqual(day(350, 400).trends.cohorts, []);
-  assert.equal(day(400, 410).works[0].acceptedLifetimeUsage.total.total, 120);
+  assert.equal(day(400, 410).works[0].acceptedLifetimeUsage?.total?.total, 120);
   const weekly = day(100, 410);
-  assert.equal(weekly.usage.total.total, 120);
+  assert.equal(weekly.usage.total?.total, 120);
   assert.deepEqual(weekly.trends.cohorts[0].outcomes, { accepted: 1 });
   const cliResult = runObservation(input([job], { start: 200, end: 300 }));
   assert.equal(cliResult.status, 0);
-  assert.deepEqual(JSON.parse(cliResult.stdout), only);
+  assert.deepEqual(parseReport(cliResult.stdout), only);
 });

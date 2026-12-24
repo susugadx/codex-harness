@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newWork, reserve, settle } from '../scripts/lib/work.mjs';
-import { observeTeam } from '../scripts/lib/team-observation.mjs';
-import { key, supportTarget, window, counts, makeRecord, addFailure, input, plan,
-  comparisonInput, matched } from './helpers/team-observation-fixture.mjs';
+import { reserve, settle } from '../scripts/lib/work.mjs';
+import { present, observeComparison, eventRows, key, supportTarget, window,
+  counts, makeRecord, addFailure, input, plan, comparisonInput, matched } from './helpers/team-observation-fixture.mts';
 
 function matchedWithFailedWorker() {
   const records = matched();
@@ -17,35 +16,35 @@ function matchedWithFailedWorker() {
 
 test('matched comparison separates raw token arithmetic, quality, and one candidate', () => {
   const records = matched();
-  const result = observeTeam(comparisonInput(records, plan));
+  const result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.matched, 2);
-  assert.equal(result.comparison.overall.reduction, 0.3);
+  assert.equal(result.comparison.overall?.reduction, 0.3);
   assert.equal(result.comparison.quality, 'maintained');
   assert.equal(result.candidate, null);
   records[1].measurement.interventions = 1;
-  const worse = observeTeam(comparisonInput(records, plan));
+  const worse = observeComparison(comparisonInput(records, plan));
   assert.equal(worse.comparison.quality, 'worsened');
-  assert.equal(worse.candidate.evidence.length, 3);
-  assert.deepEqual(observeTeam(comparisonInput(records.toReversed(), plan)), worse);
+  assert.equal(present(worse.candidate).evidence.length, 3);
+  assert.deepEqual(observeComparison(comparisonInput(records.toReversed(), plan)), worse);
 });
 
 test('zero baseline, short follow-up, differing speed and small samples stay distinguishable', () => {
   const records = matched();
   records[0].measurement.quality.followupMs = null;
-  for (const index of [0, 2]) records[index].measurement.attempts[0].usage.rows[0].counts = counts(0, 0, 0);
-  const result = observeTeam(comparisonInput(records, plan));
-  assert.equal(result.comparison.overall.reason, 'zero-baseline');
-  assert.equal(result.comparison.overall.reduction, null);
+  for (const index of [0, 2]) eventRows(records[index].measurement.attempts[0])[0].counts = counts(0, 0, 0);
+  const result = observeComparison(comparisonInput(records, plan));
+  assert.equal(result.comparison.overall?.reason, 'zero-baseline');
+  assert.equal(result.comparison.overall?.reduction, null);
   assert.equal(result.comparison.quality, 'unconfirmed');
-  assert.equal(observeTeam(comparisonInput(records.slice(0, 2), plan)).comparison.overall.reason,
+  assert.equal(observeComparison(comparisonInput(records.slice(0, 2), plan)).comparison.overall?.reason,
     'insufficient-matched-coverage');
   records[3].measurement.attempts[0].speed = 'fast';
-  assert.equal(observeTeam(comparisonInput(records, plan)).comparison.unmatched, 2);
+  assert.equal(observeComparison(comparisonInput(records, plan)).comparison.unmatched, 2);
 });
 
 test('mixed-model trials keep model breakdowns and never emit a pooled reduction', () => {
   const records = matchedWithFailedWorker();
-  const result = observeTeam(comparisonInput(records, plan));
+  const result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.overall, null);
   assert.equal(result.comparison.overallReason, 'no-common-aggregate-unit');
   assert.equal(result.comparison.byModel['gpt-6.2-astra'].reduction, 0);
@@ -55,24 +54,24 @@ test('mixed-model trials keep model breakdowns and never emit a pooled reduction
 test('unbound target, missing Astra, and different job classes cannot satisfy pair requirements', () => {
   const records = matched();
   records[0].measurement.acceptedTarget = key('other-target');
-  const differentTarget = observeTeam(comparisonInput(records, plan));
+  const differentTarget = observeComparison(comparisonInput(records, plan));
   assert.equal(differentTarget.comparison.matched, 1);
-  const unbound = differentTarget.works.find(work => work.acceptedLifetimeUsage.total === null);
-  assert.ok(unbound.acceptedLifetimeUsage.reasons.includes('acceptance-target-unconfirmed'));
+  const unbound = differentTarget.works.find(work => work.acceptedLifetimeUsage?.total === null);
+  assert.ok(unbound?.acceptedLifetimeUsage?.reasons.includes('acceptance-target-unconfirmed'));
   const difficult = matched();
   for (const record of difficult) record.measurement.difficulty = 'unknown-cause';
-  assert.equal(observeTeam(comparisonInput(difficult, plan)).comparison.matched, 0);
+  assert.equal(observeComparison(comparisonInput(difficult, plan)).comparison.matched, 0);
   const differentCategory = matched();
   for (const record of differentCategory.slice(2)) record.measurement.category = 'harness';
-  const grouped = observeTeam(comparisonInput(differentCategory, plan)).comparison;
+  const grouped = observeComparison(comparisonInput(differentCategory, plan)).comparison;
   assert.equal(grouped.quality, 'unconfirmed');
   assert.equal(grouped.overall, null);
   assert.deepEqual(grouped.cohorts.map(cohort => cohort.matched), [1, 1]);
-  assert.ok(grouped.cohorts.every(cohort => cohort.overall.reduction === null));
+  assert.ok(grouped.cohorts.every(cohort => cohort.overall?.reduction === null));
 });
 
 test('Astra versions and isolation are checked independently of token arithmetic', () => {
-  const compare = { ...plan, base: 'B', candidate: 'B63' };
+  const compare = { ...plan, base: 'B', candidate: 'B63' } as const;
   const records = matched();
   for (const record of records) {
     record.measurement.arm = record.measurement.arm === 'A' ? 'B' : 'B63';
@@ -81,7 +80,7 @@ test('Astra versions and isolation are checked independently of token arithmetic
     Object.assign(record.measurement.attempts[1], { verified: true, modelEvidence: key('astra-proof'),
       model: record.measurement.arm === 'B' ? 'gpt-6.2-astra' : 'gpt-6.3-astra', speed: 'standard', effort: 'high' });
   }
-  const replaced = observeTeam({ ...input(records), comparison: compare }).comparison;
+  const replaced = observeComparison({ ...input(records), comparison: compare }).comparison;
   assert.equal(replaced.matched, 2);
   assert.equal(replaced.overall, null);
   assert.equal(replaced.byModel['gpt-6.3-astra'].reduction, null);
@@ -91,7 +90,7 @@ test('Astra versions and isolation are checked independently of token arithmetic
     record.measurement.arm = 'C';
     Object.assign(record.measurement.attempts[0], { model: 'gpt-6.3-astra', effort: 'medium' });
   }
-  const evaluateC = () => observeTeam({ ...input(isolated), comparison: { ...plan, candidate: 'C' } }).comparison;
+  const evaluateC = () => observeComparison({ ...input(isolated), comparison: { ...plan, candidate: 'C' } }).comparison;
   assert.equal(evaluateC().matched, 0);
   for (const record of isolated) record.measurement.isolated = true;
   assert.equal(evaluateC().matched, 2);
@@ -109,9 +108,9 @@ test('matching both arms on an incorrect reviewer model cannot satisfy the compa
         complete: true, rows: [{ id: key(record.work.workId + 'qa-usage'), at: 140, counts: counts(1, 0, 0) }] },
     });
   }
-  assert.equal(observeTeam(comparisonInput(records, plan)).comparison.matched, 0);
+  assert.equal(observeComparison(comparisonInput(records, plan)).comparison.matched, 0);
   for (const record of records) record.measurement.attempts[1].model = 'gpt-6.2-sol';
-  assert.equal(observeTeam(comparisonInput(records, plan)).comparison.matched, 2);
+  assert.equal(observeComparison(comparisonInput(records, plan)).comparison.matched, 2);
 });
 
 test('an unaccepted comparison work retains coverage and gate failure before any rate is adopted', () => {
@@ -120,12 +119,12 @@ test('an unaccepted comparison work retains coverage and gate failure before any
   failed.measurement.acceptedAt = null;
   failed.measurement.outcome = 'failed';
   failed.measurement.quality.requiredChecks = 'failed';
-  const report = observeTeam(comparisonInput([...records, failed], plan));
+  const report = observeComparison(comparisonInput([...records, failed], plan));
   assert.equal(report.comparison.matched, 2);
   assert.equal(report.comparison.unmatched, 1);
-  assert.equal(report.comparison.overall.reduction, null);
+  assert.equal(report.comparison.overall?.reduction, null);
   assert.equal(report.comparison.quality, 'gate-failed');
-  assert.equal(report.groups.product.byOutcome.failed.periodUsage.total.total, 100);
+  assert.equal(report.groups.product.byOutcome.failed.periodUsage.total?.total, 100);
   assert.equal(report.candidate, null);
 });
 
@@ -135,7 +134,7 @@ test('an unclassifiable candidate still reports its explicit gate failure', () =
   failed.measurement.acceptedAt = null;
   delete failed.measurement.difficulty;
   failed.measurement.quality.requiredChecks = 'failed';
-  const report = observeTeam(comparisonInput([...records, failed], plan));
+  const report = observeComparison(comparisonInput([...records, failed], plan));
   assert.equal(report.comparison.unmatched, 1);
   assert.equal(report.comparison.quality, 'gate-failed');
   assert.equal(report.candidate, null);
@@ -150,7 +149,7 @@ test('an unverified prior acceptance cannot hide a pending comparison work', () 
   first.ended = 85;
   work.measurement.attempts[0].activeMs = 7;
   work.measurement.attempts[0].waitingMs = 3;
-  work.measurement.attempts[0].usage.rows[0].at = 80;
+  eventRows(work.measurement.attempts[0])[0].at = 80;
   reserve(work.work, { id: 'continued', role: 'explorer', agent: 'phase-two' }, 125);
   settle(work.work, 'continued', 'completed', 135);
   work.measurement.attempts.push({
@@ -160,16 +159,16 @@ test('an unverified prior acceptance cannot hide a pending comparison work', () 
   });
   work.measurement.acceptedAt = 90;
   work.measurement.acceptedTarget = key('unbound');
-  const evaluate = () => observeTeam(comparisonInput([...records, work], plan));
+  const evaluate = () => observeComparison(comparisonInput([...records, work], plan));
   const unconfirmed = evaluate();
   assert.equal(unconfirmed.comparison.unmatched, 1);
-  assert.equal(unconfirmed.comparison.overall.reduction, null);
-  assert.equal(unconfirmed.groups.product.byOutcome['acceptance-unconfirmed'].periodUsage.total.total, 30);
+  assert.equal(unconfirmed.comparison.overall?.reduction, null);
+  assert.equal(unconfirmed.groups.product.byOutcome['acceptance-unconfirmed'].periodUsage.total?.total, 30);
   work.measurement.acceptedTarget = supportTarget;
   const confirmed = evaluate();
   assert.equal(confirmed.comparison.unmatched, 0);
-  assert.equal(confirmed.comparison.overall.reduction, 0.3);
-  assert.equal(confirmed.usage.total.total, unconfirmed.usage.total.total);
+  assert.equal(confirmed.comparison.overall?.reduction, 0.3);
+  assert.equal(confirmed.usage.total?.total, unconfirmed.usage.total?.total);
 });
 
 test('prior inactivity does not remove a failed nominated work from a comparison', () => {
@@ -177,22 +176,22 @@ test('prior inactivity does not remove a failed nominated work from a comparison
   const failed = makeRecord('prior-failure', 80, 20, 'B');
   failed.work.start = 50;
   Object.assign(failed.work.attempts[0], { started: 55, ended: 90 });
-  failed.measurement.attempts[0].usage.rows[0].at = 70;
+  eventRows(failed.measurement.attempts[0])[0].at = 70;
   failed.measurement.acceptedAt = null;
   failed.measurement.outcome = 'failed';
   failed.measurement.quality.requiredChecks = 'failed';
-  const result = observeTeam(comparisonInput([...records, failed], plan));
+  const result = observeComparison(comparisonInput([...records, failed], plan));
   assert.equal(result.works.length, 4);
   assert.equal(result.comparison.unmatched, 1);
   assert.equal(result.comparison.quality, 'gate-failed');
-  assert.equal(result.comparison.overall.reduction, null);
+  assert.equal(result.comparison.overall?.reduction, null);
 });
 
 test('an incomplete work inventory cannot confirm a comparison or emit a candidate', () => {
   const records = matched();
   records[1].measurement.inventoryComplete = false;
   records[1].measurement.interventions = 8;
-  const report = observeTeam(comparisonInput(records, plan));
+  const report = observeComparison(comparisonInput(records, plan));
   assert.equal(report.comparison.matched, 1);
   assert.equal(report.comparison.unmatched, 2);
   assert.equal(report.comparison.quality, 'unconfirmed');
@@ -207,18 +206,18 @@ test('a partial comparison registration remains in coverage without an assigned 
   other.measurement.match = key('known-comparison-link');
   other.measurement.quality.requiredChecks = 'failed';
   delete other.measurement.arm;
-  const evaluate = () => observeTeam(comparisonInput([...records, other], plan));
+  const evaluate = () => observeComparison(comparisonInput([...records, other], plan));
   const incomplete = evaluate();
   assert.equal(incomplete.comparison.unassigned, 1);
   assert.equal(incomplete.comparison.unmatched, 1);
-  assert.equal(incomplete.comparison.overall.reduction, null);
+  assert.equal(incomplete.comparison.overall?.reduction, null);
   assert.equal(incomplete.comparison.quality, 'gate-failed');
   assert.equal(incomplete.candidate, null);
   delete other.measurement.match;
   const unrelated = evaluate();
   assert.equal(unrelated.comparison.unmatched, 0);
-  assert.equal(unrelated.comparison.overall.reduction, 0.3);
-  assert.equal(unrelated.usage.total.total, incomplete.usage.total.total);
+  assert.equal(unrelated.comparison.overall?.reduction, 0.3);
+  assert.equal(unrelated.usage.total?.total, incomplete.usage.total?.total);
   other.measurement.match = 'typo';
   assert.throws(evaluate, /invalid comparison reference/);
 });
@@ -230,7 +229,7 @@ test('a comparison reference cannot establish different pairs even with differen
     record.measurement.attempts[0].targetId = record.measurement.acceptedTarget;
     record.measurement.match = records[0].measurement.match;
   }
-  const evaluate = () => observeTeam(comparisonInput(records, plan)).comparison;
+  const evaluate = () => observeComparison(comparisonInput(records, plan)).comparison;
   const reused = evaluate();
   assert.equal(reused.matched, 0);
   assert.equal(reused.unmatched, 4);
@@ -239,7 +238,7 @@ test('a comparison reference cannot establish different pairs even with differen
   records[2].measurement.category = records[3].measurement.category = 'product';
   records[2].measurement.match = records[3].measurement.match = key('unique-second-match');
   assert.equal(evaluate().matched, 2);
-  assert.equal(evaluate().overall.reduction, 0.3);
+  assert.equal(evaluate().overall?.reduction, 0.3);
 });
 
 test('model comparisons use the roles whose tokens precede the acceptance cutoff', () => {
@@ -253,7 +252,7 @@ test('model comparisons use the roles whose tokens precede the acceptance cutoff
     for (const [id, started, ended, model] of [
       ['metered', 115, 140, 'gpt-6.2-sol'],
       ['evidence', 145, 145, 'gpt-6.1-terra'],
-    ]) {
+    ] as const) {
       reserve(record.work, { id, role: 'worker', task: id, agent: 'worker' }, started);
       settle(record.work, id, 'completed', ended);
       record.measurement.attempts.push({
@@ -263,7 +262,7 @@ test('model comparisons use the roles whose tokens precede the acceptance cutoff
       });
     }
   }
-  const result = observeTeam({ ...input(records), comparison: { ...plan, candidate: 'C' } }).comparison;
+  const result = observeComparison({ ...input(records), comparison: { ...plan, candidate: 'C' } }).comparison;
   assert.equal(result.matched, 2);
   assert.equal(result.byModel['gpt-6.2-sol'].reduction, null);
   assert.equal(result.byModel['gpt-6.2-sol'].reason, 'different-model-role-mix');
@@ -278,18 +277,18 @@ test('a reused reference is detected before selecting a comparison arm or the ti
   Object.assign(outsideArm.measurement.attempts[0], { model: 'gpt-6.3-astra', effort: 'medium',
     targetId: outsideArm.measurement.acceptedTarget });
   outsideArm.measurement.match = records[0].measurement.match;
-  const evaluate = () => observeTeam(comparisonInput([...records, outsideArm], plan)).comparison;
+  const evaluate = () => observeComparison(comparisonInput([...records, outsideArm], plan)).comparison;
   assert.equal(evaluate().matched, 1);
   assert.equal(evaluate().reusedMatchCount, 1);
-  assert.equal(evaluate().overall.reduction, null);
+  assert.equal(evaluate().overall?.reduction, null);
   outsideArm.work.start = 50;
   Object.assign(outsideArm.work.attempts[0], { started: 55, ended: 90 });
-  outsideArm.measurement.attempts[0].usage.rows[0].at = 70;
+  eventRows(outsideArm.measurement.attempts[0])[0].at = 70;
   outsideArm.measurement.acceptedAt = 95;
   assert.equal(evaluate().matched, 1);
   outsideArm.measurement.match = key('corrected-independent-match');
   assert.equal(evaluate().matched, 2);
-  assert.equal(evaluate().overall.reduction, 0.3);
+  assert.equal(evaluate().overall?.reduction, 0.3);
 });
 
 test('a compensating evidence-only speed cannot hide differing speeds of metered work', () => {
@@ -306,19 +305,19 @@ test('a compensating evidence-only speed cannot hide differing speeds of metered
       usage: { source: 'codex-turn', scope: 'exclusive', mode: 'events', complete: true, rows: [] },
     });
   }
-  const result = observeTeam(comparisonInput(records, plan)).comparison;
+  const result = observeComparison(comparisonInput(records, plan)).comparison;
   assert.equal(result.matched, 0);
   assert.equal(result.quality, 'unconfirmed');
-  assert.equal(result.overall.base.median, 100);
-  assert.equal(result.overall.candidate.median, 70);
-  assert.equal(result.overall.reduction, null);
+  assert.equal(result.overall?.base.median, 100);
+  assert.equal(result.overall?.candidate.median, 70);
+  assert.equal(result.overall?.reduction, null);
   assert.equal(result.overallReason, 'different-metered-settings');
 });
 
 test('matched model observations retain measured statistics while other usage is missing', () => {
   const records = matchedWithFailedWorker();
-  records[1].measurement.attempts[0].usage.complete = false;
-  const result = observeTeam(comparisonInput(records, plan));
+  present(records[1].measurement.attempts[0].usage).complete = false;
+  const result = observeComparison(comparisonInput(records, plan));
   const astra = result.comparison.byModel['gpt-6.2-astra'];
   assert.deepEqual(astra.base, { measured: 2, missing: 0, min: 30, median: 30, max: 30 });
   assert.deepEqual(astra.candidate, astra.base);
@@ -333,24 +332,24 @@ test('Astra replacement requires an Astra trial before acceptance', () => {
     const { measurement, work } = record;
     measurement.arm = measurement.arm === 'A' ? 'B' : 'B63';
     measurement.attempts[0].effort = 'high';
-    reserve(work, { id: 'astra', role: 'worker', agent: 'astra-worker' }, measurement.acceptedAt);
-    settle(work, 'astra', 'completed', measurement.acceptedAt);
+    reserve(work, { id: 'astra', role: 'worker', agent: 'astra-worker' }, present(measurement.acceptedAt));
+    settle(work, 'astra', 'completed', present(measurement.acceptedAt));
     measurement.attempts.push({
       id: 'astra', targetId: supportTarget, verified: true, modelEvidence: key('astra-proof'),
       model: measurement.arm === 'B' ? 'gpt-6.2-astra' : 'gpt-6.3-astra', speed: 'standard', effort: 'high',
       usage: { source: 'approved-record', scope: 'exclusive', mode: 'events', complete: true, rows: [] },
     });
   }
-  const evaluate = () => observeTeam({ ...input(records),
+  const evaluate = () => observeComparison({ ...input(records),
     comparison: { ...plan, base: 'B', candidate: 'B63' } }).comparison;
   const evidenceOnly = evaluate();
   assert.equal(evidenceOnly.matched, 0);
-  assert.equal(evidenceOnly.overall.base.median, 100);
-  assert.equal(evidenceOnly.overall.reduction, null);
+  assert.equal(evidenceOnly.overall?.base.median, 100);
+  assert.equal(evidenceOnly.overall?.reduction, null);
   assert.equal(evidenceOnly.overallReason, 'insufficient-matched-coverage');
   for (const record of records) {
     record.work.attempts[1].started -= 5;
-    record.measurement.attempts[1].usage.rows = [
+    present(record.measurement.attempts[1].usage).rows = [
       { id: key(record.work.workId + '-astra'), at: 143, counts: counts(5, 0, 5) },
     ];
   }
@@ -366,19 +365,19 @@ test('an evidence-only delegate cannot compensate for a different model in actua
   for (const { work, measurement } of records) {
     for (const [id, model, start, end, rows] of [
       ['work', workModel, 112, 130, [{ id: key(work.workId + '-delegate'), at: 120, counts: counts(7, 0, 3) }]],
-      ['evidence', evidenceModel, measurement.acceptedAt, measurement.acceptedAt, []],
-    ]) {
+      ['evidence', evidenceModel, present(measurement.acceptedAt), present(measurement.acceptedAt), []],
+    ] as const) {
       reserve(work, { id, role: 'worker', task: id, agent: 'delegate' }, start);
       settle(work, id, 'completed', end);
       measurement.attempts.push({
         id, targetId: supportTarget, verified: true, modelEvidence: key(work.workId + id + '-proof'),
         model, speed: 'standard', effort: 'high',
-        usage: { source: 'approved-record', scope: 'exclusive', mode: 'events', complete: true, rows },
+        usage: { source: 'approved-record', scope: 'exclusive', mode: 'events', complete: true, rows: [...rows] },
       });
     }
   }
   records[1].measurement.interventions = 1;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const expected = evaluate();
   assert.equal(expected.comparison.matched, 2);
   assert.equal(expected.comparison.byModel['gpt-6.2-sol'].reduction, 0.3);
@@ -399,12 +398,12 @@ test('zero-use trials cannot compensate for speed changes on token-consuming tri
     settle(work, 'secondary-parent', 'completed', 140);
     measurement.attempts.push({
       ...measurement.attempts[0], id: 'secondary-parent', speed: 'fast',
-      activeMs: null, waitingMs: null, usage: { ...measurement.attempts[0].usage, rows: [] },
+      activeMs: null, waitingMs: null, usage: { ...present(measurement.attempts[0].usage), rows: [] },
     });
   }
-  const evaluateReport = () => observeTeam(comparisonInput(records, plan));
+  const evaluateReport = () => observeComparison(comparisonInput(records, plan));
   const evaluate = () => evaluateReport().comparison;
-  assert.equal(evaluate().overall.reduction, 0.3);
+  assert.equal(evaluate().overall?.reduction, 0.3);
   for (const { measurement } of records.filter(record => record.measurement.arm === 'B')) {
     measurement.attempts[0].speed = 'fast';
     measurement.attempts[1].speed = 'standard';
@@ -413,41 +412,41 @@ test('zero-use trials cannot compensate for speed changes on token-consuming tri
   assert.equal(changedSpeed.matched, 0);
   assert.equal(changedSpeed.unmatched, 4);
   assert.equal(changedSpeed.settingsMismatch, 2);
-  assert.equal(changedSpeed.overall.base.median, 100);
-  assert.equal(changedSpeed.overall.candidate.median, 70);
-  assert.equal(changedSpeed.overall.reduction, null);
-  assert.equal(changedSpeed.overall.reason, 'different-metered-settings');
+  assert.equal(changedSpeed.overall?.base.median, 100);
+  assert.equal(changedSpeed.overall?.candidate.median, 70);
+  assert.equal(changedSpeed.overall?.reduction, null);
+  assert.equal(changedSpeed.overall?.reason, 'different-metered-settings');
   records[1].measurement.interventions = 1;
   for (const { measurement } of records.filter(record => record.measurement.arm === 'A')) {
-    measurement.attempts[0].usage.complete = false;
+    present(measurement.attempts[0].usage).complete = false;
   }
   const incomplete = evaluateReport();
   assert.equal(incomplete.comparison.settingsMismatch, 2);
-  assert.equal(incomplete.comparison.overall.reason, 'different-metered-settings');
+  assert.equal(incomplete.comparison.overall?.reason, 'different-metered-settings');
   assert.equal(incomplete.candidate, null);
   assert.equal(incomplete.comparison.adverseEvidence.length, 2);
   for (const { measurement } of records.slice(0, 2)) {
     const attempt = measurement.attempts[0];
-    const saved = attempt.usage;
+    const saved = present(attempt.usage);
     attempt.usage = { ...saved, rows: [], complete: false };
     const oneSided = evaluateReport();
     assert.equal(oneSided.comparison.settingsMismatch, 2);
-    assert.equal(oneSided.comparison.overall.reason, 'different-metered-settings');
+    assert.equal(oneSided.comparison.overall?.reason, 'different-metered-settings');
     assert.equal(oneSided.candidate, null);
     assert.deepEqual(oneSided.comparison.adverseEvidence, incomplete.comparison.adverseEvidence);
     attempt.usage = saved;
   }
-  for (const { measurement } of records) measurement.attempts[1].usage.complete = false;
+  for (const { measurement } of records) present(measurement.attempts[1].usage).complete = false;
   const possibleOverlap = evaluateReport();
   assert.equal(possibleOverlap.comparison.settingsMismatch, 0);
-  assert.equal(possibleOverlap.comparison.overall.reason, 'missing-comparable-usage');
+  assert.equal(possibleOverlap.comparison.overall?.reason, 'missing-comparable-usage');
   assert.ok(possibleOverlap.candidate);
   for (const { measurement } of records) {
-    measurement.attempts[0].usage.complete = true;
-    measurement.attempts[1].usage.complete = true;
-    if (measurement.arm === 'B') measurement.attempts[0].usage.rows = [];
+    present(measurement.attempts[0].usage).complete = true;
+    present(measurement.attempts[1].usage).complete = true;
+    if (measurement.arm === 'B') present(measurement.attempts[0].usage).rows = [];
   }
-  assert.equal(evaluate().overall.reduction, 1);
+  assert.equal(evaluate().overall?.reduction, 1);
 });
 
 test('the Astra version comparison cannot hide another change in actual settings', () => {
@@ -456,7 +455,7 @@ test('the Astra version comparison cannot hide another change in actual settings
     measurement.arm = measurement.arm === 'A' ? 'B' : 'B63';
     measurement.attempts[0].effort = 'high';
     const model = measurement.arm === 'B' ? 'gpt-6.2-astra' : 'gpt-6.3-astra';
-    for (const speed of ['standard', 'fast']) {
+    for (const speed of ['standard', 'fast'] as const) {
       reserve(work, { id: speed, role: 'worker', task: speed, agent: 'astra-worker' }, 110);
       settle(work, speed, 'completed', 139);
       const rows = speed === 'standard'
@@ -468,15 +467,15 @@ test('the Astra version comparison cannot hide another change in actual settings
     }
   }
   records[1].measurement.interventions = 1;
-  const evaluate = () => observeTeam({ ...input(records),
+  const evaluate = () => observeComparison({ ...input(records),
     comparison: { ...plan, base: 'B', candidate: 'B63' } });
   const aligned = evaluate();
   assert.equal(aligned.comparison.matched, 2);
   assert.equal(aligned.comparison.byModel['gpt-6.2-sol'].reduction, 0.3);
   assert.ok(aligned.candidate);
   for (const { measurement } of records.filter(record => record.measurement.arm === 'B63')) {
-    [measurement.attempts[1].usage.rows, measurement.attempts[2].usage.rows] =
-      [measurement.attempts[2].usage.rows, measurement.attempts[1].usage.rows];
+    [present(measurement.attempts[1].usage).rows, present(measurement.attempts[2].usage).rows] =
+      [present(measurement.attempts[2].usage).rows, present(measurement.attempts[1].usage).rows];
   }
   const mismatched = evaluate();
   assert.equal(mismatched.comparison.matched, 0);
@@ -492,7 +491,7 @@ test('the Astra version comparison cannot hide another change in actual settings
 test('configured speed mismatch keeps measured totals and adverse evidence for the paired records', () => {
   const records = matched();
   records[1].measurement.interventions = 1;
-  const evaluate = () => observeTeam(comparisonInput(records, plan));
+  const evaluate = () => observeComparison(comparisonInput(records, plan));
   const aligned = evaluate();
   assert.ok(aligned.candidate);
   records[1].measurement.attempts[0].speed = 'fast';
@@ -500,9 +499,9 @@ test('configured speed mismatch keeps measured totals and adverse evidence for t
   assert.equal(changed.comparison.matched, 1);
   assert.equal(changed.comparison.settingsMismatch, 1);
   assert.equal(changed.comparison.unmatched, 2);
-  assert.equal(changed.comparison.overall.candidate.measured, 2);
-  assert.equal(changed.comparison.overall.candidate.median, 70);
-  assert.equal(changed.comparison.overall.reduction, null);
+  assert.equal(changed.comparison.overall?.candidate.measured, 2);
+  assert.equal(changed.comparison.overall?.candidate.median, 70);
+  assert.equal(changed.comparison.overall?.reduction, null);
   assert.equal(changed.comparison.overallReason, 'different-metered-settings');
   assert.equal(changed.comparison.quality, 'unconfirmed');
   assert.deepEqual(changed.comparison.adverseEvidence, aligned.comparison.adverseEvidence);
@@ -525,18 +524,18 @@ test('only the comparison plan owning a paired reference includes its work', () 
     other.push(base, next);
   }
   const records = [...main, ...other];
-  const result = observeTeam(comparisonInput(records, plan));
+  const result = observeComparison(comparisonInput(records, plan));
   assert.equal(result.comparison.matched, 2);
   assert.equal(result.comparison.unmatched, 0);
-  assert.equal(result.comparison.overall.reduction, 0.3);
+  assert.equal(result.comparison.overall?.reduction, 0.3);
   assert.ok(result.candidate);
-  const astraComparison = { ...plan, base: 'B', candidate: 'B63' };
-  const astra = observeTeam({ ...input(records), comparison: astraComparison });
+  const astraComparison = { ...plan, base: 'B', candidate: 'B63' } as const;
+  const astra = observeComparison({ ...input(records), comparison: astraComparison });
   assert.equal(astra.comparison.matched, 2);
   assert.equal(astra.comparison.unmatched, 0);
   assert.equal(astra.comparison.byModel['gpt-6.2-sol'].reduction, 0.3);
   other[1].measurement.arm = null;
-  const incomplete = observeTeam(comparisonInput(records, plan));
-  assert.equal(incomplete.comparison.overall.reduction, null);
+  const incomplete = observeComparison(comparisonInput(records, plan));
+  assert.equal(incomplete.comparison.overall?.reduction, null);
   assert.equal(incomplete.comparison.unassigned, 1);
 });

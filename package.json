@@ -1,0 +1,13 @@
+{
+  "name": "codex-harness",
+  "private": true,
+  "scripts": {
+    "check": "node scripts/check-types.mts",
+    "build": "node scripts/check-types.mts --write",
+    "test": "node --test --test-reporter=tap \"tests/*.test.{mjs,mts}\""
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

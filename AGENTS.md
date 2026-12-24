@@ -137,4 +137,6 @@ Windows の親は Codex・Orca とも[共通の容量管理](docs/space.md)を�
 - 個人メールの公開を防ぐため、リポジトリローカルの Git のメール設定と [GitHub アカウントのメール非公開設定](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)の有効性を別々に確認する。作業先の実効設定と push 前の各コミットで、作成者・コミッターのメールがそれぞれの GitHub 提供 `noreply` であることを確かめる。統合前に実際のマージ方法で両者に個人メールが出ないことを確認し、不明なら保留する。統合結果も両者を照合し、設定値・画面や作業記録は公開しない。
 - PR 作成は共同開発者限定。[CI](.github/workflows/harness-checks.yml) は PR と main への push で自動実行する。統合前は PR の最新の基準・先端と実際に検査した統合対象、統合後は main の反映 SHA を照合し、それぞれ該当イベントで Windows・Ubuntu 両方の成功を確認する。必要に応じて手動実行できるが、手動結果や件数だけで代替しない。
 
-ローカル検査は CI と同じ Node.js 26 LTS、PowerShell 7.4 以上、Python 3.12 と固定した skills-ref を使う。`node --test --test-reporter=tap "tests/*.test.mjs"` と `python -X utf8 scripts/check-skills.py` を実行する。[入出力の制約](SECURITY.md) を守る。
+ローカル検査は CI と同じ Node.js 26 LTS、PowerShell 7.4 以上、Python 3.12 と固定した skills-ref を使う。`npm ci --ignore-scripts` で検査用依存を揃え、`npm run check`（strict 型検査と生成物照合）、`python -X utf8 scripts/check-skills.py`、`npm test --silent`（TAP）を実行する。[入出力の制約](SECURITY.md) を守る。
+
+Node.js の新規コードと移行済みの本体・テストは `.mts` を編集する。日常実行用の `.mjs` は [生成手順](README.md#開発とレビュー)に従い、正本と一緒に変更を固定する。型エラーを抑制して通さず、入力検証と実行試験を維持する。

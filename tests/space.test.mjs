@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { spaceCommand } from '../scripts/lib/space.mjs';
 import { createLedger, reserve, resumeLedger } from '../scripts/lib/work.mjs';
 import { setup, GiB } from './helpers/space.mjs';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
 
 test('同じ台帳の最終解放まで8 MiBを超える更新を保留し、回収を再試行できる',
   { skip: process.platform !== 'win32' }, t => {

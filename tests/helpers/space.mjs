@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { lstatSync, mkdirSync } from 'node:fs';
-import { ledgerDirectory } from './ledger-directory.mjs';
+import { ledgerDirectory } from './ledger-directory.mts';
 import { createLedger, readLedger, reserve, resumeLedger, settle } from '../../scripts/lib/work.mjs';
 import { spaceCommand } from '../../scripts/lib/space.mjs';
-import { completedRole, externalReviews } from './review-input.mjs';
+import { completedRole, externalReviews } from './review-input.mts';
 
 export const GiB = 1024 ** 3;
 

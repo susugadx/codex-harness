@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
 import { finish, newWork, readLedger, reserve, settle, updateLedger } from '../scripts/lib/work.mjs';
 import { reviewObservation } from '../scripts/lib/review-observation.mjs';
 import { observeWorkRecords, projectLedger } from '../scripts/lib/work-observation.mjs';
 import { observeTeam } from '../scripts/lib/team-observation.mjs';
-import { completedRole, externalReviews } from './helpers/review-input.mjs';
+import { completedRole, externalReviews } from './helpers/review-input.mts';
 
 const targetId = '1'.repeat(64);
 const head = '2'.repeat(40);

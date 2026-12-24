@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finish, readLedger, resumeLedger } from '../scripts/lib/work.mjs';
+import { finish, resumeLedger } from '../scripts/lib/work.mjs';
+import { ledgerRecord, type TerminalState } from '../scripts/lib/work-trials.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { evidence, fix, fixture, parent, workId } from './helpers/edit-fixture.mjs';
+import { attemptAt, evidence, fix, fixture, parent, readWork, workId, type Writer } from './helpers/edit-fixture.mts';
+
+const retry = (id: string) => ({ id, kind: 'fix' as const, progress: sha256(id) });
 
 test('必須調査の更新後は依存した試行を再開・固定できない', t => {
   const { start, check, collect, target, completeSurvey } = fixture(t);
@@ -17,7 +20,6 @@ test('必須調査の更新後は依存した試行を再開・固定できな�
 
 test('調査更新で失効した変更は、元の範囲を現行の依存で確認するまで固定・受入できない', t => {
   const { dir, git, put, start, check, collect, target, completeSurvey, completeTrial } = fixture(t);
-  const retry = id => ({ id, kind: 'fix', progress: sha256(id) });
   completeSurvey({ id: 'survey', task: 'survey' });
   completeSurvey({ id: 'plan', task: 'plan', dependsOn: ['survey'] });
   start({ ...parent, dependsOn: ['plan'] });
@@ -32,14 +34,14 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   git('add', 'a');
   collect(second);
   const before = target();
-  assert.deepEqual(finish(evidence(readLedger(dir), before)).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), before)).problems, []);
   completeSurvey({ ...retry('update'), task: 'survey' });
   completeTrial({ ...parent, ...retry('read'), writes: [] });
   assert.throws(target, /ownership/);
   completeSurvey({ ...retry('newplan'), task: 'plan', dependsOn: ['update'] });
   assert.throws(target, /ownership/);
-  const invalidated = finish(evidence(readLedger(dir), before));
-  assert.equal(invalidated.findingSummary.outcome, 'blocked');
+  const invalidated = finish(evidence(readWork(dir), before));
+  assert.equal(invalidated.findingSummary?.outcome, 'blocked');
   assert.ok(invalidated.problems.includes('編集予約と固定対象の照合不足'));
   const logOnly = { ...parent, ...retry('log'), writes: ['a'], dependsOn: ['newplan'] };
   start(logOnly);
@@ -49,18 +51,20 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   assert.throws(() => collect(ticket, 'completed', ''), /recheck/);
   collect(ticket);
   assert.throws(target, /ownership/);
-  const withoutRecheck = finish(evidence(readLedger(dir), before));
-  assert.equal(withoutRecheck.findingSummary.outcome, 'blocked');
+  const withoutRecheck = finish(evidence(readWork(dir), before));
+  assert.equal(withoutRecheck.findingSummary?.outcome, 'blocked');
   assert.ok(withoutRecheck.problems.includes('編集予約と固定対象の照合不足'));
   assert.throws(() => resumeLedger(dir, workId, work => {
-    work.attempts.at(-1).changes.recheck = sha256('late');
+    const { changes } = attemptAt(work, -1);
+    assert.ok(ledgerRecord(changes));
+    changes.recheck = sha256('late');
     return work;
   }), /history/);
   const empty = { ...parent, ...retry('empty'), writes: ['a'], dependsOn: ['newplan'] };
   start(empty);
   collect(check(empty));
   assert.throws(target, /ownership/);
-  function confirm(id, writes, dependsOn) {
+  function confirm(id: string, writes: string[], dependsOn: string[]) {
     const request = { ...parent, ...retry(id), writes, dependsOn };
     start(request);
     collect(check(request), 'completed', sha256(JSON.stringify({ id, writes, dependsOn, result: 'verified' })));
@@ -73,14 +77,14 @@ test('調査更新で失効した変更は、元の範囲を現行の依存で�
   confirm('reviewed', ['a'], ['newplan', 'extra']);
   confirm('later', ['src'], []);
   const reviewed = target();
-  assert.deepEqual(finish(evidence(readLedger(dir), reviewed)).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), reviewed)).problems, []);
   completeSurvey({ ...retry('extra2'), task: 'extra' });
   assert.throws(target, /ownership/);
-  assert.equal(finish(evidence(readLedger(dir), reviewed)).findingSummary.outcome, 'blocked');
+  assert.equal(finish(evidence(readWork(dir), reviewed)).findingSummary?.outcome, 'blocked');
   confirm('one', ['a'], ['extra2']);
   assert.throws(target, /ownership/);
   confirm('both', ['a'], ['newplan', 'extra2']);
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 test('再確認後に間接入力だけが更新されると、別パス回収後の固定・受入が失効する', t => {
@@ -93,30 +97,28 @@ test('再確認後に間接入力だけが更新されると、別パス回収�
   git('add', 'a');
   collect(original);
 
-  const fixRequest = id => ({ id, kind: 'fix', progress: sha256(id) });
-  const recheck = (id, writes, dependsOn) => {
-    const request = { ...parent, ...fixRequest(id), writes, dependsOn };
+  const recheck = (id: string, writes: string[], dependsOn: string[]) => {
+    const request = { ...parent, ...retry(id), writes, dependsOn };
     start(request);
     collect(check(request), 'completed', sha256('verified ' + id));
   };
   recheck('confirmed', ['a'], ['plan']);
   recheck('unrelated-later', ['src'], []);
   const verified = target(['a']);
-  assert.deepEqual(finish(evidence(readLedger(dir), verified)).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), verified)).problems, []);
 
-  completeSurvey({ ...fixRequest('source2'), task: 'survey' });
+  completeSurvey({ ...retry('source2'), task: 'survey' });
   assert.throws(() => target(['a']), /ownership/);
-  assert.ok(finish(evidence(readLedger(dir), verified)).problems.includes('編集予約と固定対象の照合不足'));
+  assert.ok(finish(evidence(readWork(dir), verified)).problems.includes('編集予約と固定対象の照合不足'));
 
-  completeSurvey({ ...fixRequest('plan2'), task: 'plan', dependsOn: ['source2'] });
+  completeSurvey({ ...retry('plan2'), task: 'plan', dependsOn: ['source2'] });
   assert.throws(() => target(['a']), /ownership/);
   recheck('confirmed-again', ['a'], ['plan2']);
-  assert.deepEqual(finish(evidence(readLedger(dir), target(['a']))).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target(['a']))).problems, []);
 });
 
 test('一つの編集で使った必須入力の組は同じ再確認で揃える', t => {
   const { dir, put, git, start, check, collect, target, completeSurvey } = fixture(t);
-  const retry = id => ({ id, kind: 'fix', progress: sha256(id) });
   completeSurvey({ id: 'unit', task: 'unit' });
   completeSurvey({ id: 'limit', task: 'limit' });
   start({ ...parent, dependsOn: ['unit', 'limit'] });
@@ -125,7 +127,7 @@ test('一つの編集で使った必須入力の組は同じ再確認で揃え�
   git('add', 'a');
   collect(ticket);
   const original = target();
-  function confirm(id, ...dependsOn) {
+  function confirm(id: string, ...dependsOn: string[]) {
     const request = { ...parent, ...retry(id), dependsOn };
     start(request);
     collect(check(request), 'completed', sha256('checked ' + id));
@@ -134,21 +136,20 @@ test('一つの編集で使った必須入力の組は同じ再確認で揃え�
   confirm('partial', 'unit2');
   assert.throws(target, /ownership/);
   confirm('full', 'unit2', 'limit');
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
   completeSurvey({ ...retry('limit2'), task: 'limit' });
   confirm('one', 'unit2');
   confirm('two', 'limit2');
   assert.throws(target, /ownership/);
-  assert.equal(finish(evidence(readLedger(dir), original)).findingSummary.outcome, 'blocked');
+  assert.equal(finish(evidence(readWork(dir), original)).findingSummary?.outcome, 'blocked');
   confirm('both', 'unit2', 'limit2');
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 test('依存元の後継には同名別役だけでなく明示した引取が必要', t => {
   const { dir, put, git, start, check, collect, target } = fixture(t);
-  const source = { ...parent, role: 'worker', agent: 'dev', task: 'input', writes: ['src'] };
-  const retry = id => ({ id, kind: 'fix', progress: sha256(id) });
-  function run(request, path, state, recheck) {
+  const source = { ...parent, role: 'worker', agent: 'dev', task: 'input', writes: ['src'] } satisfies Writer;
+  function run(request: Writer, path?: string | null, state?: TerminalState, recheck?: string) {
     start(request);
     const ticket = check(request);
     if (path) {
@@ -169,13 +170,13 @@ test('依存元の後継には同名別役だけでなく明示した引取が�
   run({ ...input, ...retry('take'), takeover: 'stop' });
   assert.throws(target, /ownership/);
   run({ ...use, ...retry('check'), dependsOn: ['take'] }, null, 'completed', sha256('verified takeover'));
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });
 
 for (const source of ['worker', 'parent']) test(`引取で入力元 ${source} と利用側が合流したら最新の試行で再確認する`, t => {
   const { dir, put, git, start, check, collect, target } = fixture(t);
-  const worker = { ...parent, role: 'worker', agent: 'dev' };
-  function edit(request, name, state) {
+  const worker = { ...parent, role: 'worker', agent: 'dev' } satisfies Writer;
+  function edit(request: Writer, name: string, state?: TerminalState) {
     start(request);
     const ticket = check(request);
     put(name, request.id);
@@ -185,24 +186,24 @@ for (const source of ['worker', 'parent']) test(`引取で入力元 ${source} �
   const [input, user] = source === 'worker' ? [worker, parent] : [parent, worker];
   edit({ ...input, writes: ['src'] }, 'src/b');
   edit({ ...user, id: 'use', writes: ['a'], dependsOn: [input.id] }, 'a');
-  const stop = { ...worker, writes: ['src'], kind: 'fix', id: 'stop', progress: sha256('update') };
+  const stop = { ...worker, writes: ['src'], kind: 'fix', id: 'stop', progress: sha256('update') } satisfies Writer;
   edit(stop, 'src/b', 'stopped');
   const take = { ...fix, takeover: stop.id };
   start(take);
   collect(check(take), 'completed', sha256('input only'));
   assert.throws(target, /ownership/);
-  const retry = id => ({ ...fix, id, progress: sha256(id), writes: ['a'] });
-  assert.throws(() => start({ ...retry('self'), dependsOn: [take.id] }), /dependency/);
-  const review = retry('review');
+  const retryUse = (id: string) => ({ ...fix, ...retry(id), writes: ['a'] });
+  assert.throws(() => start({ ...retryUse('self'), dependsOn: [take.id] }), /dependency/);
+  const review = retryUse('review');
   start(review);
   collect(check(review), 'completed', sha256('verified a with updated input'));
   const edits = target();
-  assert.deepEqual(finish(evidence(readLedger(dir), edits)).problems, []);
-  const later = retry('later');
+  assert.deepEqual(finish(evidence(readWork(dir), edits)).problems, []);
+  const later = retryUse('later');
   start(later);
   collect(check(later));
   assert.throws(target, /ownership/);
-  assert.equal(finish(evidence(readLedger(dir), edits)).findingSummary.outcome, 'blocked');
+  assert.equal(finish(evidence(readWork(dir), edits)).findingSummary?.outcome, 'blocked');
 });
 
 test('当初から無変更なら調査更新後に読み取りだけで再確認できる', t => {
@@ -212,5 +213,5 @@ test('当初から無変更なら調査更新後に読み取りだけで再確�
   collect(check(parent));
   completeSurvey({ id: 'update', kind: 'fix', progress: sha256('update') });
   completeTrial({ ...fix, writes: [] });
-  assert.deepEqual(finish(evidence(readLedger(dir), target())).problems, []);
+  assert.deepEqual(finish(evidence(readWork(dir), target())).problems, []);
 });

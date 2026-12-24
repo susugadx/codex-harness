@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
 import { createLedger, newWork, readLedger, reserve, resumeLedger, settle, updateLedger } from '../scripts/lib/work.mjs';
 
 const options = { reviewMode: 'two-source', minutes: 1 };

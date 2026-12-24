@@ -7,8 +7,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createLedger, newWork, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
 import { statusItems } from '../scripts/lib/orca-status.mjs';
-import { ledgerDirectory } from './helpers/ledger-directory.mjs';
-import { externalReviews } from './helpers/review-input.mjs';
+import { ledgerDirectory } from './helpers/ledger-directory.mts';
+import { externalReviews } from './helpers/review-input.mts';
 
 const selected = { workId: 'order', start: 1, runId: 'run_demo' };
 const run = { runId: selected.runId, tasks: [

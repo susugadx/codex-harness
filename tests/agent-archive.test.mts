@@ -8,7 +8,7 @@ import { archiveCommand } from '../scripts/lib/agent-archive.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { finish, readLedger, reserve, resumeLedger, settle } from '../scripts/lib/work.mjs';
 import { ledgerRecord, list } from '../scripts/lib/work-trials.mjs';
-import { externalReviews } from './helpers/review-input.mjs';
+import { externalReviews } from './helpers/review-input.mts';
 import { setup } from './helpers/space.mjs';
 
 const parent = '11111111-1111-4111-8111-111111111111';

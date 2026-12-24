@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { writeFileSync, readFileSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resume } from '../scripts/lib/resume.mjs';
-import { fixture, fix, parent, workId } from './helpers/edit-fixture.mjs';
+import { fixture, fix, parent, workId } from './helpers/edit-fixture.mts';
 import { sha256 } from '../scripts/lib/target.mjs';
 import { readLedger, resumeLedger } from '../scripts/lib/work.mjs';
 

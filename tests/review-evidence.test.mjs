@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { finish, newWork, reserve, settle } from '../scripts/lib/work.mjs';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { completedRole, externalReviews } from './helpers/review-input.mjs';
+import { completedRole, externalReviews } from './helpers/review-input.mts';
 
 const ready = '技術完了・受け入れ待ち';
 const blocked = '未完了・判断待ち';

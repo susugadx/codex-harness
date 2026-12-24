@@ -4,6 +4,24 @@ export const checks = Object.freeze(['harness-qa', 'harness-reviewer']);
 export const writers = Object.freeze(['parent', 'worker']);
 export const contributors = Object.freeze([...writers, 'explorer']);
 const reviewRoles = Object.freeze([...contributors, ...checks]);
+// 旧保存行では書込欄の長さで分岐し、実際のパス照合時に配列を必要とする。
+export function hasWrites(writes) {
+    if (writes === null || writes === undefined)
+        throw new TypeError("Cannot read properties of " + writes + " (reading 'length')");
+    if (typeof writes === 'string')
+        return !!writes.length;
+    return typeof writes === 'object' && 'length' in writes && !!writes.length;
+}
+export const list = (value) => Array.isArray(value);
+export function namedTrials(rows) {
+    if (!list(rows))
+        throw new Error('invalid ledger continuation');
+    for (const value of rows) {
+        if (!ledgerRecord(value))
+            throw new Error('invalid trial task');
+        taskKey(value.role, value.task);
+    }
+}
 function rolesFor(mode) {
     if (mode === 'two-source')
         return contributors;
@@ -53,14 +71,13 @@ export function latestTrials(attempts) {
 }
 // 保存された依存の欠落と空配列を区別し、配列の空きも未確認とする。
 export function dependenciesReady(dependencies, ready) {
-    if (!Array.isArray(dependencies))
+    if (!list(dependencies))
         return false;
     for (const id of dependencies)
         if (!ready.has(id))
             return false;
     return true;
 }
-// 予約順に辿る。最新の完了済み試行でも、その入力が更新されていれば無効。
 export function currentDependencies(attempts, latest, target) {
     const ready = new Set();
     for (const a of attempts) {

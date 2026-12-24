@@ -14,14 +14,45 @@ export type TrialState = 'running' | TerminalState;
 
 // 役と作業名で照合できても、依存や状態が読めるとは限らない。
 // 台帳全体を検証済みと扱わず、この判断に必要な項目だけを受け取る。
-export interface KeyedTrial {
-  role: TrialRole;
+export interface ReviewTrial {
+  role: string;
   task: string;
-  id: string;
+  id?: unknown;
+  targetId?: unknown;
+  dependsOn?: unknown;
   kind?: unknown;
   state?: unknown;
   editTree?: unknown;
   takeover?: unknown;
+}
+
+export interface KeyedTrial extends ReviewTrial {
+  role: TrialRole;
+  id: string;
+}
+
+// 旧保存行では書込欄の長さで分岐し、実際のパス照合時に配列を必要とする。
+export function hasWrites(writes: unknown) {
+  if (writes === null || writes === undefined) throw new TypeError("Cannot read properties of " + writes + " (reading 'length')");
+  if (typeof writes === 'string') return !!writes.length;
+  return typeof writes === 'object' && 'length' in writes && !!writes.length;
+}
+
+// 作業名のある試行だけが予約順の照合に使える。役の採否は方式ごとに別に判定する。
+export interface SavedTrial extends ReviewTrial {
+  writes?: unknown; checkout?: unknown; startsClean?: unknown;
+  changes?: unknown; agent?: unknown; design?: unknown; started?: unknown;
+  ended?: unknown; progress?: unknown;
+}
+
+export const list = (value: unknown): value is unknown[] => Array.isArray(value);
+
+export function namedTrials(rows: unknown): asserts rows is SavedTrial[] {
+  if (!list(rows)) throw new Error('invalid ledger continuation');
+  for (const value of rows) {
+    if (!ledgerRecord(value)) throw new Error('invalid trial task');
+    taskKey(value.role, value.task);
+  }
 }
 
 // 省略された観測用データには作業名も依存列もないため、依存判定には渡せない。
@@ -72,7 +103,7 @@ export const validStart = (mode: unknown, start: unknown): start is number =>
   (mode !== 'two-source' || start >= 0);
 
 // 省略時の役名補完は新規予約だけ。保存された値を暗黙に文字列化しない。
-export function taskKey(role: TrialRole, task: string) {
+export function taskKey(role: unknown, task: unknown) {
   if (!validId(role) || !validId(task)) throw new Error('invalid trial task');
   return role + '/' + task;
 }
@@ -81,7 +112,7 @@ export const involved = (a: { role?: unknown; design?: unknown }) =>
   writers.some(role => role === a.role) || a.design === true;
 
 // 予約順の最後を採る。失敗・実行中でも以前の成功に戻さない。
-export function latestTrials<T extends KeyedTrial>(attempts: readonly T[]) {
+export function latestTrials<T extends ReviewTrial>(attempts: readonly T[]) {
   const latest = new Map<string, T>();
   for (const a of attempts) {
     if (a.role === 'parent' && a.takeover && a.editTree && a.kind === 'fix') {
@@ -96,8 +127,8 @@ export function latestTrials<T extends KeyedTrial>(attempts: readonly T[]) {
 }
 
 // 保存された依存の欠落と空配列を区別し、配列の空きも未確認とする。
-export function dependenciesReady(dependencies: unknown, ready: ReadonlySet<string>) {
-  if (!Array.isArray(dependencies)) return false;
+export function dependenciesReady(dependencies: unknown, ready: ReadonlySet<unknown>) {
+  if (!list(dependencies)) return false;
   for (const id of dependencies) if (!ready.has(id)) return false;
   return true;
 }
@@ -105,8 +136,15 @@ export function dependenciesReady(dependencies: unknown, ready: ReadonlySet<stri
 // 予約順に辿る。最新の完了済み試行でも、その入力が更新されていれば無効。
 export function currentDependencies<T extends DependencyTrial>(
   attempts: readonly T[], latest: ReadonlyMap<string, T>, target?: string | symbol | null,
+): Set<string>;
+// 所見の帰属では ID や依存が壊れた行も予約順に含める。ID は検証済みと扱わない。
+export function currentDependencies<T extends ReviewTrial>(
+  attempts: readonly T[], latest: ReadonlyMap<string, T>, target?: unknown,
+): Set<unknown>;
+export function currentDependencies<Id, T extends ReviewTrial & { id?: Id }>(
+  attempts: readonly T[], latest: ReadonlyMap<string, T>, target?: unknown,
 ) {
-  const ready = new Set<string>();
+  const ready = new Set<Id | undefined>();
   for (const a of attempts) {
     // 別対象の検査を依存元から外し、それを経由する試行も有効にしない。
     if (target && checks.some(role => role === a.role) && a.targetId !== target) continue;

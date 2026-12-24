@@ -28,7 +28,11 @@ export const ledgerRecord = work => work !== null && typeof work === 'object' &&
 export const validStart = (mode, start) => Number.isSafeInteger(start) &&
   (mode !== 'two-source' || start >= 0);
 
-export const taskKey = (role, task) => role + '/' + task;
+// 省略時の役名補完は新規予約だけ。保存された値を暗黙に文字列化しない。
+export function taskKey(role, task) {
+  if (!validId(role) || !validId(task)) throw new Error('invalid trial task');
+  return role + '/' + task;
+}
 
 export const involved = a => writers.includes(a.role) || a.design === true;
 

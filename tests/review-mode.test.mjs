@@ -792,3 +792,72 @@ test('軽微な受容にも根拠が必要。見送りと分けて保存し、�
     assert.equal(finish({ ...next, findingDispositions: [invalid] }).status, blocked);
   }
 });
+
+test('別作業の失敗を保存時の作業名欠落や文字列への変換で消さない', () => {
+  for (const input of [evidence(), fourSourceEvidence()]) {
+    const { work } = input;
+    function survey(id, task, state, retry = {}) {
+      reserve(work, { id, task, role: 'explorer', agent: id, ...retry }, 3);
+      settle(work, id, state, 4);
+    }
+    survey('first', 'one', 'failed');
+    survey('other', 'undefined', 'completed');
+    assert.equal(finish(input).status, blocked);
+    for (const tasks of [[undefined, undefined], [undefined, 'undefined'], ['', ''], [null, null],
+      [['undefined'], 'undefined'], [{ toString: 0 }, 'undefined']]) {
+      const copy = structuredClone(work);
+      copy.attempts.at(-2).task = tasks[0];
+      copy.attempts.at(-1).task = tasks[1];
+      const saved = JSON.parse(JSON.stringify(copy));
+      const result = finish({ ...input, work: saved });
+      assert.equal(result.status, blocked);
+      assert.ok(result.problems.includes('担当記録が不正'));
+      assert.equal(result.findingSummary.outcome, 'blocked');
+      assert.throws(() => reserve(saved, { id: 'next', role: 'explorer', agent: 'next' }, 5));
+    }
+    survey('retry', 'one', 'completed', { kind: 'fix', progress: '3'.repeat(64) });
+    assert.equal(finish(input).status, ready);
+    assert.ok(projectLedger(work).attempts.every(a => !Object.hasOwn(a, 'task')));
+  }
+});
+
+test('作業名が壊れた検査も応答を照合して重大所見を残す', () => {
+  const input = fourSourceEvidence();
+  const [qa] = input.roles;
+  qa.count = 1;
+  qa.findings = [{ severity: 'major', cause: 'import', location: 'field', condition: 'empty' }];
+  input.work.attempts[0].task = { toString: 0 };
+  const result = finish(input);
+  assert.ok(result.problems.includes('担当記録が不正'));
+  assert.equal(result.findingSummary.carryForward[0].rawRef, qa.rawRef);
+  delete input.work.reviewMode;
+  delete input.reviews;
+  delete input.findingDispositions;
+  assert.ok(finish(input).problems.includes('重大所見 1 件'));
+  // 同一担当の兼任は独立検査にならないが、先着順で所見が消えてはならない。
+  delete input.work.attempts[0].task;
+  input.work.attempts[1].agent = input.roles[1].agent = qa.agent;
+  for (const attempts of [input.work.attempts, [...input.work.attempts].reverse()]) {
+    const { problems } = finish({ ...input, work: { ...input.work, attempts } });
+    assert.ok(problems.includes('重大所見 1 件'));
+    assert.ok(problems.includes('harness-reviewer の有効な独立証拠なし'));
+  }
+  qa.incomplete = true;
+  assert.ok(!finish(input).problems.includes('重大所見 1 件'));
+});
+
+test('作業名が残る旧形式では兼任の検査を従来どおり予約順に集計する', () => {
+  const input = fourSourceEvidence();
+  delete input.work.reviewMode;
+  delete input.reviews;
+  delete input.findingDispositions;
+  const [qa, reviewer] = input.roles;
+  qa.count = 1;
+  qa.findings = [{ severity: 'major', cause: 'import', location: 'field', condition: 'empty' }];
+  input.work.attempts[1].agent = reviewer.agent = qa.agent;
+  assert.ok(finish(input).problems.includes('重大所見 1 件'));
+  input.work.attempts.reverse();
+  const { problems } = finish(input);
+  assert.ok(problems.includes('harness-qa の有効な独立証拠なし'));
+  assert.ok(!problems.includes('重大所見 1 件'));
+});

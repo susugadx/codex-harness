@@ -190,3 +190,21 @@ test('設計に参加した調査担当は独立確認に使えない。保存�
   work.attempts[0].agent = 'qa';
   assert.equal(finish(input).findingSummary.outcome, 'blocked');
 });
+
+test('保存済み作業名がない試行から編集権限や固定対象を認定しない', t => {
+  const { dir, start, check, collect, target } = fixture(t);
+  start(parent);
+  const ticket = check(parent);
+  const working = readLedger(dir);
+  const removeTask = work => {
+    delete work.attempts[0].task;
+    writeFileSync(join(dir, 'work.json'), JSON.stringify(work));
+  };
+  removeTask(structuredClone(working));
+  assert.throws(() => check(parent));
+  writeFileSync(join(dir, 'work.json'), JSON.stringify(working));
+  collect(ticket);
+  target();
+  removeTask(readLedger(dir));
+  assert.throws(() => target());
+});

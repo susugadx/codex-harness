@@ -385,6 +385,8 @@ function writeLedger(directory, change, editing) {
     if (!reviewModeOf(updated) || storedMode(updated) !== storedMode(saved))
       throw new Error('invalid change of review mode');
     if (!validId(saved.workId) || updated.workId !== saved.workId) throw new Error('invalid work ID');
+    if (!Array.isArray(saved.attempts)) throw new Error('invalid ledger continuation');
+    for (const a of saved.attempts) taskKey(a?.role, a?.task);
     // change は previous 自体も変更できる。ロック中の原本と実際に保存する JSON を照合する。
     if (previous) checkContinuation(readLedger(directory), saved, editing);
     else if (saved.editBase && saved.attempts.length) throw new Error('create edit ledger before reservation');

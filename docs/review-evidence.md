@@ -143,27 +143,28 @@ git --no-replace-objects diff --no-ext-diff --no-textconv --no-color --no-rename
 
 ### ローカル専用レビューの自動起動
 
-起動前に[承認済み版の実行権限](../AGENTS.md#ローカルレビューの実行権限)と上記の全差分を確認する。親が固定した Worktree で、本人の `/review` 入力を待たずに開始する。親チャットで対象・取得方法・実行権限・指定モデルと強度を伝える。
+起動前に[実行権限の承認範囲](../AGENTS.md#ローカルレビューの実行権限)と上記の全差分を確認する。標準入力も通常の Git 取得と同じ条件で権限を選ぶ。通常の Git 取得だけの承認は標準入力に適用しない。親が固定した Worktree で、本人の `/review` 入力を待たずに開始する。親チャットで対象・取得方法・実行権限・指定モデルと強度を伝える。
 
 1. **通常は担当が Git で取得する。** HEAD が基準そのものなら `--uncommitted`、全変更を commit 済みでクリーンなら `--base $baseSha`。置換参照、比較基準、属性や外部変換などの影響がなく、上記の全差分と一致する場合に限る。
 2. **通常の Git 取得で安全に全差分を得られない場合だけ親が渡す。** 先行 commit とステージ済み修正の混在で一部が欠ける、Git が拒否される、通常経路では下記の依頼文が届かず案件規約でも調査範囲を限定できないなど、具体的な理由を残す。既知の失敗を繰り返さず、同じ専用レビューの標準入力（`-`）に全差分を渡す。Git 取得に失敗した試行は打ち切り、管理情報の直接解析で代用しない。取得不全の試行と既出所見も残す。
 
-通常の Git 取得では担当のシェルに GIT_OPTIONAL_LOCKS=0 を渡し、git status などによる任意の index 更新を抑える。書き込み全般は防げない。フルアクセスなら作業ツリー外への書き込みや通信も可能になる。対象に意図しない変更があれば検査を止め、変更を保持して報告する。
+両経路で担当のシェルに GIT_OPTIONAL_LOCKS=0 を渡し、git status などによる任意の index 更新を抑える。書き込み全般は防げない。フルアクセスなら作業ツリー外への書き込みや通信も可能になる。対象に意図しない変更があれば検査を止め、変更を保持して報告する。
 
 ```powershell
-$gitSandbox = 'read-only'  # 通常の Git 取得で承認済み版の実行条件を満たす場合は 'danger-full-access' を指定
+$reviewSandbox = 'read-only'  # 選んだ経路で承認・信頼・親の実効権限・環境の条件を満たす場合は 'danger-full-access' を指定
 $reviewArgs = @('--model', 'gpt-6.2-sol',
+    '-c', 'shell_environment_policy.set.GIT_OPTIONAL_LOCKS="0"',
     '-c', 'model="gpt-6.2-sol"', '-c', 'review_model="gpt-6.2-sol"',
     '-c', 'model_reasoning_effort="low"', '-c', 'approval_policy="never"', '--json', 'review')
 # 条件に合う一行だけを実行
-codex exec --sandbox $gitSandbox -c 'shell_environment_policy.set.GIT_OPTIONAL_LOCKS="0"' @reviewArgs --uncommitted
-codex exec --sandbox $gitSandbox -c 'shell_environment_policy.set.GIT_OPTIONAL_LOCKS="0"' @reviewArgs --base $baseSha
-$request | codex exec --sandbox read-only @reviewArgs -
+codex exec --sandbox $reviewSandbox @reviewArgs --uncommitted
+codex exec --sandbox $reviewSandbox @reviewArgs --base $baseSha
+$request | codex exec --sandbox $reviewSandbox @reviewArgs -
 ```
 
 `$request` は UTF-8 の依頼文に基準・対象 ID、上記の全差分（新規の全文を含む）、利用入口と正規検査の要点を添える。関連ファイルの一括連結、同じ本文の再添付、Bridge 経由の再取得は不要。依頼例は次のとおり。
 
-> 読み取り調査のみ。編集・テスト実行・外部送信は禁止です。全変更をレビューし、影響を受ける利用側・関連実装・テスト・既存仕様を自分で選んで読み、根拠箇所と未確認範囲を報告してください。既存の node_repl が使える場合は node:fs/promises の readdir と readFile で承認範囲内の通常ディレクトリ・ファイルだけを参照できます。リンク先、作業ツリー外、Git 管理情報、秘密情報、外部サービス、シェル・子プロセス、書き込みは対象外です。
+> フルアクセスでも読み取り調査のみ。編集・テスト実行・外部送信は禁止です。全変更をレビューし、差分に含まれない呼び出し元も含め、影響を受ける利用側・関連実装・テスト・既存仕様を自分で選んで読み、根拠箇所と未確認範囲を報告してください。作業ツリー内の承認範囲にある通常ディレクトリ・ファイルだけを、ローカルの一覧・検索・読み取りコマンドで調べてください。既存の node_repl を使う場合は node:fs/promises の readdir と readFile に限ります。リンク先、作業ツリー外、Git 管理情報、秘密情報、外部サービス、案件コードの実行、書き込みは対象外です。
 
 Windows では同一ユーザーの非昇格の外部 PowerShell 7 で同じ信頼済み CLI と対象を使える。管理制約を維持し、保護の解除や権限拡大で補わない。プロンプトは OS の隔離を保証しない。[安全条件](../SECURITY.md)を満たせない場合は保留する。
 

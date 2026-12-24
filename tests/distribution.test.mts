@@ -8,13 +8,15 @@ import {
   stateFile, succeeded, worker,
 } from './helpers/distribution.mts';
 
-test('production manifest inventories 30 skills, policy, five roles and their provenance', () => {
+test('production manifest inventories 31 skills, policy, five roles and their provenance', () => {
   const manifest = readRelease();
   const { candidates, declared } = inventory(repository, manifest);
   assert.deepEqual(declared, candidates, 'distribution manifest and managed source files differ');
-  assert.equal(manifest.version, '0.5.0');
+  assert.equal(manifest.version, '0.6.0');
   for (const id of ['windows', 'bug-investigation', 'design-review', 'goal-plan-author', 'issue-driven-development',
-    'post-implementation-impact-recovery', 'post-implementation-refactor', 'strict-diff-review',
+    'go-concurrency-lifecycle', 'go-state-lifecycle-change', 'preparatory-refactor',
+    'security-boundary-change', 'shared-contract-change',
+    'post-implementation-impact-recovery', 'post-implementation-refactor', 'skill-evaluation', 'strict-diff-review',
     'test-boundary-refactor', 'test-coverage-improvement'])
     assert.equal(manifest.artifacts.find(a => a.id === id)?.origin, 'harnessRelease');
   assert.equal(manifest.schemaVersion, 1);
@@ -26,7 +28,7 @@ test('production manifest inventories 30 skills, policy, five roles and their pr
   const skills = manifest.artifacts.filter(({ kind }) => kind === 'skill');
   const skillDirectories = readdirSync(path.join(repository, 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map(({ name }) => name).sort();
-  assert.equal(skills.length, 30);
+  assert.equal(skills.length, 31);
   assert.deepEqual(skills.map(({ id }) => id).sort(), skillDirectories);
   assert.equal(skills.filter(({ origin }) => origin === 'cloudflare').length, 7);
   const policyFiles = manifest.artifacts.filter(({ kind }) => kind === 'policy');
@@ -147,7 +149,7 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   assert.equal(plan.mode, 'Plan');
   assert.equal(plan.writes, 0);
   assert.ok(plan.files && typeof plan.planDigest === 'string');
-  assert.equal(plan.files.length, 394);
+  assert.equal(plan.files.length, 397);
   assert.ok(plan.files.every(({ status }) => status === 'Create'));
   assert.deepEqual(snapshot(f.destination), before);
   assert.equal(existsSync(path.join(f.destination, 'backups')), false);
@@ -156,15 +158,20 @@ test('full isolated package supports default Plan, Apply, Verify, no-op update a
   assert.equal(succeeded(run(f, ['-Mode', 'Apply', '-ExpectedPlanDigest', plan.planDigest])).writes, plan.files.length);
   const verify = succeeded(run(f, ['-Mode', 'Verify']));
   assert.ok(verify.files && verify.skillEntrypoints && verify.roleFiles);
-  assert.equal(verify.skillEntrypoints.length, 30);
-  const reviewSkill = '.agents/skills/strict-diff-review';
-  const entry = get(f.destination, reviewSkill + '/SKILL.md');
-  const references = [...entry.matchAll(/\]\((references\/[^)]+)\)/g)].map(match => match[1]);
-  assert.deepEqual(references, ['references/execution-and-output.md']);
-  for (const file of references) {
-    const installed = get(f.destination, reviewSkill + '/' + file);
-    assert.ok(installed.trim());
-    assert.equal(installed, get(repository, 'skills/strict-diff-review/' + file));
+  assert.equal(verify.skillEntrypoints.length, 31);
+  for (const [id, expected] of [
+    ['strict-diff-review', ['references/execution-and-output.md']],
+    ['skill-evaluation', ['references/cases.md', 'references/grading.md']],
+  ] as const) {
+    const skill = '.agents/skills/' + id;
+    const entry = get(f.destination, skill + '/SKILL.md');
+    const references = [...entry.matchAll(/\]\((references\/[^)]+)\)/g)].map(match => match[1]);
+    assert.deepEqual(references, expected);
+    for (const file of references) {
+      const installed = get(f.destination, skill + '/' + file);
+      assert.ok(installed.trim());
+      assert.equal(installed, get(repository, 'skills/' + id + '/' + file));
+    }
   }
   assert.deepEqual(verify.roleFiles.sort(), [advisor, investigator, qa, reviewer, worker]);
   assert.ok(verify.files.every(({ sourceSha256, destinationSha256 }) => sourceSha256 === destinationSha256));

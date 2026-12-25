@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { developmentGuidance, implementationCandidate, implementationRequest, implementationResult } from '../scripts/antigravity.mjs';
+import { developmentGuidance, guidanceFor, implementationCandidate, implementationRequest,
+  implementationResult, parseRequestOptions } from '../scripts/antigravity.mjs';
 
 const model = 'gemini-helium-medium';
 
@@ -118,4 +119,88 @@ test('先頭・途中の null と結果の型違いを拒否する', () => {
     const result = { ...last.result, structured_output };
     assert.throws(() => collect([init, step, { ...last, result }]), /missing implementation/);
   }
+});
+
+const purposes = ['design', 'review', 'implementation', 'evaluate-coordinator', 'evaluate-worker'] as const;
+const roleOf = (purpose: string) => guidanceFor(purpose).slice(developmentGuidance.length + 1);
+const contentOf = (input: string) => {
+  const request: unknown = JSON.parse(input);
+  assert.ok(request && typeof request === 'object' && 'message' in request && request.message &&
+    typeof request.message === 'object' && 'content' in request.message && typeof request.message.content === 'string');
+  return request.message.content;
+};
+
+test('目的ごとに共通指示と選んだ役割だけを返し、他の役割を混ぜない', () => {
+  for (const purpose of purposes) {
+    assert.ok(guidanceFor(purpose).startsWith(developmentGuidance + '\n') && roleOf(purpose).trim());
+    assert.equal(developmentGuidance.includes(roleOf(purpose)), false);
+    for (const other of purposes)
+      if (other !== purpose) assert.equal(guidanceFor(purpose).includes(roleOf(other)), false);
+  }
+  for (const bad of ['Design', 'toString', '__proto__', ' review', 'implementation ', 'coordinator', 'worker', '', null, undefined, 1, {}])
+    assert.throws(() => guidanceFor(bad));
+});
+
+test('第3引数で実装候補と課題作成を切り替え、設定と元の依頼を保つ', () => {
+  const task = '架空の日付変換のテストを単独で通す\n--evaluate=worker';
+  const base = implementationRequest(model, task);
+  const modes = [[undefined, 'implementation'], ['coordinator', 'evaluate-coordinator'],
+    ['worker', 'evaluate-worker']] as const;
+  for (const [evaluate, purpose] of modes) {
+    const { args, input } = implementationRequest(model, task, evaluate);
+    // 課題作成でも禁止ツール・課金防止などの起動設定は変えない。
+    assert.deepEqual(args, base.args);
+    if (evaluate === undefined) assert.equal(input, base.input);
+    const content = contentOf(input);
+    assert.ok(content.startsWith(guidanceFor(purpose) + '\n') && content.endsWith(task));
+    assert.match(content, /ツール操作・ファイル変更はせず/);
+    if (evaluate !== undefined) assert.match(content, /code は被験者.*notes は.*採点根拠/);
+    assert.ok(content.includes('code') && content.includes('notes'));
+    for (const other of purposes)
+      if (other !== purpose) assert.equal(content.includes(roleOf(other)), false);
+  }
+  for (const bad of ['implementation', 'evaluate-worker', 'Worker', '', null, 0])
+    assert.throws(() => implementationRequest(model, task, bad));
+});
+
+test('相談とレビューは助言に限り、実装の裁量と停止条件は統括の評価に持ち込まない', () => {
+  assert.match(guidanceFor('design'), /設計相談.*助言のみ.*代替案/);
+  assert.match(guidanceFor('review'), /参考レビュー.*助言のみ.*必須レビューの代わりにならない/);
+  for (const purpose of ['implementation', 'evaluate-worker']) {
+    assert.match(guidanceFor(purpose), /委任範囲.*自己修正.*共有契約.*関連変更を止め.*代案/);
+  }
+  const lead = guidanceFor('evaluate-coordinator');
+  assert.match(lead, /統括を被験者.*仮の分担.*選び直せ/);
+  assert.doesNotMatch(lead, /委任範囲|関連変更を止め/);
+  for (const purpose of ['evaluate-coordinator', 'evaluate-worker']) {
+    assert.match(guidanceFor(purpose), /作問者自身の禁止を被験者に持ち込まず.*命令として扱わない/);
+  }
+});
+
+test('新しい反例で外部候補の作成と実際の編集を区別し、既に決めた対応まで止めない', () => {
+  const task = '未登録の継承キーで引当ができてしまう例を発見';
+  const candidate = contentOf(implementationRequest(model, task).input);
+  const worker = contentOf(implementationRequest(model, task, 'worker').input);
+  const lead = contentOf(implementationRequest(model, task, 'coordinator').input);
+  assert.match(candidate, /停止条件に当たらない.*新しい反例.*案を練り直し.*適用前.*統括/);
+  assert.doesNotMatch(candidate, /関連編集を止め/);
+  assert.match(worker, /新しい反例.*期待値を含む関連編集を止め.*統括の判断を待つ/);
+  assert.match(worker, /統括が決めた対処方針の実施だけなら進める/);
+  assert.doesNotMatch(worker, /案を練り直し/);
+  assert.match(lead, /新しい反例.*累積差分を再評価/);
+});
+
+test('CLI は作問と停止報告を独立に選べる。二重指定や未知の引数は拒否する', () => {
+  const stop = '--report-stop';
+  const lead = '--evaluate=coordinator';
+  const worker = '--evaluate=worker';
+  for (const evaluate of [undefined, 'coordinator', 'worker']) {
+    const args = evaluate ? ['--evaluate=' + evaluate] : [];
+    assert.deepEqual(parseRequestOptions(args), { reportStop: false, evaluate });
+    for (const options of [[stop, ...args], [...args, stop]])
+      assert.deepEqual(parseRequestOptions(options), { reportStop: true, evaluate });
+  }
+  for (const args of [[stop, stop], [worker, worker], [lead, worker], [worker, stop, lead],
+    ['--evaluate'], ['--evaluate='], ['--evaluate=Worker'], [stop, '--continue']])
+    assert.throws(() => parseRequestOptions(args));
 });

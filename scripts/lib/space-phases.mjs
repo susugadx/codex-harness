@@ -6,7 +6,11 @@ import { digest, ledgerRecord, validId } from './work-trials.mjs';
 // 親が選んだ一工程だけを実行する。処理中はロックを保持せず、予約の世代を固定する。
 export async function runSpacePhase(options, directory, plan, execute) {
     const { workId, attempt, drive, system, bytes, memoryBytes, observeGuest } = plan;
-    const store = { root: options.root, measure: options.measure };
+    const store = {
+        root: options.root, measure: options.measure,
+        // 通知先は通常の spaceCommand と同じく、判定が確定してから取得する。
+        get observeComparison() { return options.observeComparison; },
+    };
     const request = () => ({ workId, attempt, drive, observation: system === 'wsl' ? observeGuest?.() : undefined });
     requireSpace(typeof execute === 'function');
     const start = spaceCommand(store, 'start', directory, { ...request(), system, bytes, memoryBytes });

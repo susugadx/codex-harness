@@ -19,7 +19,11 @@ type Outcome = { generation: string; stopped: boolean; success: boolean };
 export async function runSpacePhase(options: Parameters<typeof spaceCommand>[0], directory: string,
   plan: PhasePlan, execute: (generation: string) => Outcome | Promise<Outcome>) {
   const { workId, attempt, drive, system, bytes, memoryBytes, observeGuest } = plan;
-  const store = { root: options.root, measure: options.measure };
+  const store = {
+    root: options.root, measure: options.measure,
+    // 通知先は通常の spaceCommand と同じく、判定が確定してから取得する。
+    get observeComparison() { return options.observeComparison; },
+  };
   const request = () => ({ workId, attempt, drive, observation: system === 'wsl' ? observeGuest?.() : undefined });
   requireSpace(typeof execute === 'function');
   const start = spaceCommand(store, 'start', directory, { ...request(), system, bytes, memoryBytes });

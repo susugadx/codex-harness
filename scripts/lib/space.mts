@@ -3,6 +3,7 @@ import { statfsSync, statSync } from 'node:fs';
 import { release } from 'node:os';
 import { spaceLevel } from './space-level.mjs';
 import { memoryPressure, validMemoryPlan } from './space-memory.mjs';
+import { compareReservations, type ReservationComparison } from './space-comparison.mjs';
 import { initialize, requireSpace, withReservations, withTrial } from './space-store.mjs';
 import { manageScratch } from './space-scratch.mjs';
 import { windowsOperation } from './space-windows.mjs';
@@ -10,9 +11,13 @@ import { ledgerRecord } from './work-trials.mjs';
 import type { Reservation } from './space-book.mjs';
 
 type Measure = (drive: unknown, withMemory: boolean) => { volume: string; freeBytes: unknown; memory?: unknown };
-interface Options { root: string | null; measure?: Measure }
+interface Options {
+  root: string | null;
+  measure?: Measure;
+  observeComparison?: (comparison: ReservationComparison) => unknown;
+}
 export type Snapshot = ReturnType<typeof snapshot>;
-export type Report = ReturnType<typeof evaluate>;
+export type Report = ReturnType<typeof evaluate>['report'];
 
 export function observeGuest() {
   requireSpace(process.platform === 'linux' && /microsoft/i.test(release()));
@@ -76,7 +81,7 @@ function evaluate(host: Snapshot, rows: Reservation[], current: Reservation | nu
   } else if (bytes > 0 && others.some(r => r.memoryBytes !== undefined)) {
     reason ??= 'memory-unknown';
   }
-  return { ...report, reason, allowed: reason === null, lightAllowed: true };
+  return { report: { ...report, reason, allowed: reason === null, lightAllowed: true }, others };
 }
 
 function snapshot(measure: Measure, drive: unknown, withMemory = false) {
@@ -95,8 +100,17 @@ function checkKeys(input: object, keys: string[]) {
   requireSpace(Object.keys(input).every(key => keys.includes(key)));
 }
 
-export function spaceCommand({ root, measure = measureDrive }: Options, command: string,
+// 通知の取得・実行も比較計算も両方の排他を解いてから行う。失敗時に予約操作を再試行させない。
+function notifyComparison(options: Options, compare?: () => ReservationComparison) {
+  try {
+    const observe = options.observeComparison;
+    if (compare && observe) void Promise.resolve(observe(compare())).catch(() => {});
+  } catch { /* 比較は欠測。予約操作の成否と分ける。 */ }
+}
+
+export function spaceCommand(options: Options, command: string,
   directory?: string | null, input?: unknown) {
+  const { root, measure = measureDrive } = options;
   if (command === 'observe-wsl') return observeGuest();
   requireSpace(root !== null);
   if (command === 'init') {
@@ -106,13 +120,14 @@ export function spaceCommand({ root, measure = measureDrive }: Options, command:
     return initialize(root);
   }
   const common = ['workId', 'attempt', 'drive', 'observation'];
-  return withReservations(root, (rows, save) => {
+  let compare: (() => ReservationComparison) | undefined;
+  const result = withReservations(root, (rows, save) => {
     requireSpace(ledgerRecord(input));
     if (command === 'check') {
       checkKeys(input, ['drive', 'system', 'observation']);
       requireSpace(input.system === 'windows' || input.system === 'wsl');
       const host = snapshot(measure, input.drive, true);
-      const report = evaluate(host, rows, null, input.system, 0, input.observation, 0);
+      const { report } = evaluate(host, rows, null, input.system, 0, input.observation, 0);
       const active = host.volume === null ? null : rows.filter(r => r.active && r.volume === host.volume).length;
       return { ...report, active, interrupted: rows.filter(r =>
         r.scratch && (r.scratch.phase === 'creating' || r.scratch.phase === 'deleting')).length };
@@ -143,12 +158,12 @@ export function spaceCommand({ root, measure = measureDrive }: Options, command:
         checkKeys(input, [...common, 'generation', 'stopped']);
         requireSpace(row && row.active && input.stopped === true);
         row.active = false;
-        const after = evaluate(host, rows, null, system, 0, input.observation, withMemory ? 0 : undefined);
+        const { report: after } = evaluate(host, rows, null, system, 0, input.observation, withMemory ? 0 : undefined);
         row.after = after;
         return { released: true, start: row.start, resume: row.resume, before: row.before, after,
           candidate: !!row.scratch && row.scratch.phase === 'ready' };
       }
-      const report = evaluate(host, rows, row ?? null, system, bytes, input.observation, memoryBytes);
+      const { report, others } = evaluate(host, rows, row ?? null, system, bytes, input.observation, memoryBytes);
       if (command === 'generate' || command === 'plan' || command === 'apply') {
         requireSpace(row && (command === 'generate' || !current));
         checkKeys(input, ['workId', 'attempt', 'drive', 'generation', ...(command === 'generate' ?
@@ -164,6 +179,8 @@ export function spaceCommand({ root, measure = measureDrive }: Options, command:
       checkKeys(input, [...common, ...(creating ? ['system', 'bytes', 'memoryBytes'] : ['generation'])]);
       requireSpace(['running', 'completed'].includes(trial.state) &&
         (work.deadline === null || Date.now() < Number(work.deadline)));
+      // others は今回の追加前に自己世代を除いた配列。別時点の予約簿や空きを読み直さない。
+      if (withMemory) compare = () => compareReservations(report, others);
       if (row && (command === 'resume' || command === 'before')) row[command] = report;
       if (!report.allowed) return report;
       if (row) return { ...report, generation: row.generation };
@@ -174,6 +191,8 @@ export function spaceCommand({ root, measure = measureDrive }: Options, command:
       return { ...report, generation };
     });
   }, { statusOnly: command === 'status' });
+  if (compare) notifyComparison(options, compare);
+  return result;
 }
 
 async function readInput(): Promise<unknown> {

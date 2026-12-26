@@ -26,6 +26,41 @@ $done = $item + @{ state = 'completed' }
 
 標準出力の HTML は非共有で扱う。入力に秘密・個人情報・会話・生ログを含めない。終了値2は入力を再確認する。終了値0も取得成功や再開の許可を意味しない。通信・保存・重複対応の履歴管理・自動再開は行わない。次回も元の仕事記録から未解消分を引き継ぎ、実行前には [再開の照合](resume.md) に従う。
 
+## 開発中に反復の原因を探す
+
+統括が準備の作り直しや待ちに気付いたとき、既存の仕事・試行、検査、利用量の原本から該当範囲を一度だけ抜き出す。日次・水曜でも同じ原本に戻る。別台帳、常駐監視、毎回の報告は不要。非共有の作業先で次の架空例を実行できる。
+
+```powershell
+@'
+import { findRepetitions } from './scripts/lib/repetition.mjs';
+import { retrospective } from './scripts/lib/work.mjs';
+
+const base = { project: 'P', workId: 'W', revision: 'R', environment: 'win',
+  input: 'fixture', purpose: 'smoke', reason: 'routine' };
+const rows = [
+  { kind: 'script', operation: 'seed', cause: 'lost-template', events: ['prep-v1', 'prep-v2'] },
+  { kind: 'waiting', operation: 'ask-start', cause: 'self-gate', events: ['A', 'B'] },
+  { kind: 'recovery', operation: 'restore', cause: 'cache-path', events: ['C', 'D'] },
+].flatMap(({events, ...task}) => events.map(event => ({ ...base, ...task, event })));
+const report = findRepetitions(rows);
+console.log(report);
+const shared = report.candidates.find(item => item.cause === 'cache-path');
+if (shared) console.log(retrospective([{ cause: shared.cause, evidence: shared.evidence,
+  impact: '復旧の反復', proposal: '初期化で保存先を照合', measure: '同条件の復旧回数' }]));
+'@ | node --input-type=module
+```
+
+- 許可済みの短い識別子だけを使う。案件・仕事・元の発生 ID の組が証拠。試行内の別操作は枝番で区別し、写しは同じ ID に戻す。内容が競合した組や欠測は `uncertain` で原本を確認する。発生 ID 自体が不明なら件数も未確定。失敗・中断を原本に残す。
+- 種別はスクリプト作成、指示待ち、復旧、検査、調査、定型連絡、レビュー再取得、検査準備の順に `script, waiting, recovery, check, research, message, review, setup`。手順・実処理を確認して同じ操作に同じ ID を付ける。例では準備スクリプトの連番だけ違い、準備対象版は同じ。成果物名だけから同一視しない。
+- 正式な必須操作・独立確認・再検証・取得失敗時の再取得はそれぞれ `required, independent, revalidation, retrievalFailure` とし、照合済みなら `protectedEvents` に残る。理由不明なら省略する。ほかの通常操作 `routine` は種別・操作・原因・対象版・入力・環境・目的が一致したものだけをまとめる。単発は `isolated`。複数案件を渡すときは案件をまたいで同じ意味の ID に揃える。別版で再発した原因は下の施策の照合で追い、検査を別版へ流用しない。
+- `candidates` は初回を含む原本参照。件数全体を無駄や節約額にしない。時間と利用量は既存の観測に戻り、並行時間や親子の重なりを除けなければ欠測、推定なら根拠と幅を添える。利用量の厳密比較を代替しない。
+
+例の統括は、承認済みの次工程で自分が作った開始確認を外し、次の同条件の試行で指示待ちが2回から0回になり必須検査も完了したことを確認する。準備は案件内の既存テンプレートを参照し、同じ入力で出力と準備時間を再確認する。復旧は原本 C・D で保存先の不一致を確認し、案件外の初期化変更を上の提案に残す。別案件でも同じ原因と利用経路を確認できれば共通化を検討する。単発や欠測だけで共通規則を増やさない。
+
+既存の採否と照合した上で、次の案件の初期化時に該当施策の適用版・復旧例を確認し、検査準備で正常例と失敗例を再確認する。未採用の提案は現行手順を拘束しない。保証変更・追加課金など未承認部分だけを相談し、回数で作業を止めない。
+
+担当への指示を見直すときは、繰り返した確認漏れを原本から特定し、[適用前と実案件での確認](#適用前と実案件での確認)に沿って同じ課題と正常対照を新旧の指示で試す。必要な検証と停止が保たれたかを確かめ、同じ原因での再依頼を各版の `candidates` から原本に戻って比べる。
+
 ## 日次と水曜の観測
 
 既存の「AIチームの日次振り返り」を毎日06:00 JSTに使う。水曜は前週水曜06:00から当週水曜06:00までを集約する。DOTSからの差分・技術調査は既存の技術リサーチと関連する仕事を参照する。

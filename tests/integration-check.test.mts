@@ -75,6 +75,30 @@ test('固定対象と取得本文の照合で追加・削除・途中欠落・�
   assert.deepEqual(missingReviewPaths(committed, [deleted]), ['src/new']);
 });
 
+test('範囲外の不変リンクは一覧に含めず、変更・削除は拒否する', t => {
+  const { root, git, put } = fixture(t);
+  git('config', '--local', 'core.symlinks', 'false');
+  put('link', 'a');
+  git('update-index', '--add', '--cacheinfo', '120000', git('hash-object', '-w', 'link'), 'link');
+  git('commit', '-qm', 'link fixture');
+  const base = git('rev-parse', 'HEAD');
+  put('a', 'updated');
+  git('add', 'a');
+  const scope = ['a'];
+  const { targetId } = targetIdentity(root, scope);
+  const capture = () => reviewTarget(root, base, git('write-tree'), targetId, scope);
+  const fixed = capture();
+  assert.deepEqual(fixed.changes.map(change => change.path), ['a']);
+  assert.deepEqual(missingReviewPaths(fixed, [
+    { path: 'a', before: Buffer.from('base'), after: Buffer.from('updated') }
+  ]), []);
+  put('link', 'src/b');
+  git('update-index', '--cacheinfo', '120000', git('hash-object', '-w', 'link'), 'link');
+  assert.throws(capture, /unsupported edit/);
+  git('rm', '-f', 'link');
+  assert.throws(capture, /unsupported edit/);
+});
+
 test('最新の統合候補から反映版までを別々に照合する', () => {
   const { input, evidence } = sample();
   assert.deepEqual(checkIntegration(input, evidence).before, []);

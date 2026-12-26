@@ -14,17 +14,22 @@ interface Fixed {
 const oid = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
 
-function files(root: string, object: string) {
-  const raw = readGit(root, ['ls-tree', '-r', '-z', object], { localOnly: true });
-  const result = new Map<string, Entry>();
-  for (const row of raw.split('\0').slice(0, -1)) {
-    const match = /^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/.exec(row);
-    if (!match) throw new Error('unsupported tree entry');
-    const path = relativeName(match[3]);
-    if (result.has(path)) throw new Error('duplicate path');
-    result.set(path, { mode: match[1], blob: match[2] });
+function changedFiles(root: string, base: string, tree: string) {
+  const raw = readGit(root, ['diff-tree', '--raw', '-r', '-z', '--no-commit-id', '--no-renames',
+    '--no-abbrev', '--ignore-submodules=none', '--no-ext-diff', '--no-textconv', base, tree, '--'], { localOnly: true });
+  const rows = raw.split('\0');
+  if (rows.pop() !== '' || rows.length % 2) throw new Error('incomplete tree diff');
+  const changes = new Map<string, Change>();
+  for (let i = 0; i < rows.length; i += 2) {
+    const fields = /^:(100644|100755|000000) (100644|100755|000000) ([a-f0-9]{40}) ([a-f0-9]{40}) [AMD]$/.exec(rows[i]);
+    if (!fields) throw new Error('unsupported tree entry');
+    const path = relativeName(rows[i + 1]);
+    if (changes.has(path)) throw new Error('duplicate path');
+    const before = fields[1] === '000000' ? null : { mode: fields[1], blob: fields[3] };
+    const after = fields[2] === '000000' ? null : { mode: fields[2], blob: fields[4] };
+    changes.set(path, { path, before, after });
   }
-  return result;
+  return [...changes.keys()].sort().map(path => changes.get(path)!);
 }
 
 // 固定時に保存した write-tree の出力を読む。ここでは index やオブジェクトを作らない。
@@ -44,14 +49,7 @@ export function reviewTarget(directory: string, base: string, tree: string, targ
   }
   readGit(root, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none',
     '--no-ext-diff', '--no-textconv', tree, '--'], { localOnly: true });
-  const before = files(root, base);
-  const after = files(root, tree);
-  const changes: Change[] = [];
-  for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
-    const left = before.get(path) ?? null;
-    const right = after.get(path) ?? null;
-    if (!isDeepStrictEqual(left, right)) changes.push({ path, before: left, after: right });
-  }
+  const changes = changedFiles(root, base, tree);
   if (!changes.length) throw new Error('empty review target');
   return { base, tree, targetId, changes };
 }

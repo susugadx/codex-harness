@@ -3,10 +3,17 @@ import { isDeepStrictEqual } from 'node:util';
 import { sha256, sortedJsonHash } from './target.mjs';
 import { digest, validId, validStart } from './work-trials.mjs';
 const gitId = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+// この API の方式省略は従来通り2経路。保存時の対象とダイジェストは書き換えない。
+function comparableTarget(t) {
+    return Object.hasOwn(t, 'reviewMode') ? t : { ...t, reviewMode: 'two-source' };
+}
 function checkTarget(t) {
-    if (!validId(t.workId) || !validStart('two-source', t.start) ||
+    const fixed = comparableTarget(t);
+    if ((fixed.reviewMode !== 'two-source' && fixed.reviewMode !== 'four-source') ||
+        !validId(t.workId) || !validStart(fixed.reviewMode, t.start) ||
         ![t.targetId, t.changes, t.bytes].every(digest) || ![t.base, t.head, t.tree].every(gitId))
         throw new Error('固定対象の情報が不足しています');
+    return fixed;
 }
 // 実行時に原本と別に保存する。失敗・停止未確認も同じ形で残し、集約の成否に依存させない。
 export function captureCheckRun(record, output) {
@@ -50,7 +57,7 @@ function validContext(c) {
 }
 // plan は親が確認した依存順。原本の到着順を採用順にしない。
 export function assembleCheckProof(target, plan, runs, inspect) {
-    checkTarget(target);
+    const fixed = checkTarget(target);
     const checks = new Map();
     for (const check of plan) {
         if (!validId(check.id) || checks.has(check.id) || typeof check.required !== 'boolean' ||
@@ -77,7 +84,7 @@ export function assembleCheckProof(target, plan, runs, inspect) {
         const result = assessRun(run, inspect);
         if (!result.stopVerified)
             problems.push(id + ': ' + rawRef + ' の停止を確認できません（' + result.problem + '）');
-        if (!isDeepStrictEqual(run.record.target, target))
+        if (!run.record.target || !isDeepStrictEqual(comparableTarget(run.record.target), fixed))
             problems.push(id + ': 固定対象が不一致');
         if (current) {
             if (!isDeepStrictEqual(context, check.current))
@@ -128,10 +135,10 @@ export function assembleCheckProof(target, plan, runs, inspect) {
 }
 // 終了判定には検査時の ID を使い、再計算した ID は対応記録にだけ残す。
 export function mapCheckTarget(target, final, pr) {
-    checkTarget(target);
-    checkTarget(final);
+    const fixed = checkTarget(target);
+    const published = checkTarget(final);
     const sameHead = target.head === final.head;
-    if (final.clean !== true || pr.head !== final.head || pr.base !== target.base ||
+    if (fixed.reviewMode !== published.reviewMode || final.clean !== true || pr.head !== final.head || pr.base !== target.base ||
         ['workId', 'start', 'base', 'tree', 'changes', 'bytes'].some(k => target[k] !== final[k]) ||
         (sameHead ? target.targetId !== final.targetId :
             target.targetId === final.targetId || final.headIndependent !== true ||

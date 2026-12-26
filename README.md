@@ -16,7 +16,10 @@ Windows で正式配布後は、新しいチャットで「CSV の空行を除�
 | --- | --- |
 | Codex・Orca で同じディスクを使う | [空き容量の測定、並行予約、終了と整理](docs/space.md)。[共通コマンド](scripts/space.mjs)を呼ぶ処理に適用する |
 | 作業の許可、停止・再開、必須検査、所見の採否と統合 | [共通規約](AGENTS.md)。安全条件は [SECURITY.md](SECURITY.md)、案件固有の制約は各案件の規約 |
-| 担当の選択、起動と引き継ぎ | [モデル選択](AGENTS.md#サブエージェントのモデル選択)と[委任・台帳の操作](docs/work.md)。担当自身の責務は [agents](agents)、作業別の手順は [Skills](skills) |
+| 担当の選択、起動と引き継ぎ | [モデル選択](AGENTS.md#サブエージェントのモデル選択)と[委任・台帳の操作](docs/work.md)、[Windows・Orca での実装依頼](docs/implementation.md)。担当自身の責務は [agents](agents)、作業別の手順は [Skills](skills) |
+| 新規案件の検査を自動化する、既存の検査を引き継ぐ | [初回の技術選定と自動化](policy/windows/AGENTS.md#プロジェクトの初期化とセキュリティ)、[案件の検査と復旧](templates/project/AGENTS.md#検査と復旧)、[検査計画](docs/check-plan.md) |
+| 検査を進める | [工程の実行と中断時の回収](docs/check-phase.md)、[進捗](docs/check-status.md)、[原本の照合](docs/check-proof.md)、[統合前後の照合](docs/review-evidence.md#統合前後の照合) |
+| 開発中の手戻りを減らす | [反復の原因を調べる](docs/continuous-improvement.md#開発中に反復の原因を探す)、[新規・既存案件で利用結果を比較する](docs/project-evaluation.md)、[ハーネス自身に適用する](docs/self-check.md) |
 | 専用レビューを起動する | [実行権限](AGENTS.md#ローカルレビューの実行権限)を先に確認し、[取得と照合](docs/review-evidence.md#レビューの確認)へ。担当に届ける禁止文はルートと[案件の雛形](templates/project/AGENTS.md)にも置く |
 | 検査結果を確かめる | [検査と終了判定](docs/review-evidence.md)、[仕事記録](templates/work-item.md)、[判定コード](scripts/lib/work.mjs)。観測は[チーム観測](docs/team-observation.md)、過去の判断は [ADR](docs/adr-daily.md) |
 | 管理原本を配布する、案件資料を引き継ぐ | [配布と復元](docs/distribution.md)、[成果物の保存と登録](docs/artifact-handoff.md)。どちらも本人の承認範囲を確認する |

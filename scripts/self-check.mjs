@@ -193,7 +193,7 @@ export async function runSelfChecks(job, resume) {
     const results = await executeChecks(selfCheckPlan, async (spec) => {
         const { id, needs } = spec;
         const length = selfCheckPlan.indexOf(spec) + 1;
-        const prefix = () => verify(target, attempt, current, runs.filter(run => current.has(run.record.id)), length);
+        const prefix = (...added) => verify(target, attempt, current, runs.filter(run => current.has(run.record.id)).concat(added), length);
         const { bytes, memoryBytes, inputs, dependencies, environment } = job.prepare(id);
         const saved = resume?.current.get(id);
         if (saved && reusable?.includes(id) && phases.size === 0 && saved.inputs === inputs &&
@@ -222,16 +222,19 @@ export async function runSelfChecks(job, resume) {
                 const output = await job.execute(structuredClone(start));
                 if (!isDeepStrictEqual(output.start, start))
                     throw new Error('実行世代が一致しません');
-                const { artifacts, stopped } = output;
+                const { artifacts } = output;
                 const context = { attemptId: attempt, generation, definition, inputs, dependencies, environment, artifacts, predecessors };
                 const run = captureSelfCheck(target, id, context, output);
-                const evidence = run.record.evidence;
-                const savedRun = await job.store(run);
-                if (savedRun.record.evidence !== evidence)
-                    throw new Error('保存した原本の参照が異なります');
-                runs.push(savedRun);
+                const { evidence } = run.record;
+                const savedRun = await job.store({ record: structuredClone(run.record), output: run.output });
                 current.set(id, context);
-                const state = prefix().input ? 'passed' : 'failed';
+                // 今回の保存分を末尾に加えて照合し、停止の確認と検査の合否を分ける。
+                const proof = prefix(savedRun);
+                runs.push(savedRun);
+                const last = proof.history.at(-1);
+                const stopped = last?.id === id && last.generation === generation && last.current &&
+                    last.evidence === evidence && last.stopVerified;
+                const state = proof.input ? 'passed' : 'failed';
                 return { start, result: { stopped, state, artifacts, evidence } };
             },
         });

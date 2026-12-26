@@ -211,6 +211,8 @@ test('先行失敗で後続を止め、同じ対象の再開では照合済み�
   } });
   assert.equal(first.proof.input, null);
   assert.deepEqual(first.results.map(row => row.state), ['passed', 'passed', 'failed', 'not-run']);
+  assert.equal(first.phases.get('skills')?.state, 'released');
+  assert.equal(task.status().reservations.at(-1)?.active, false);
   const resume = (current: typeof first.current, fullRecheck: boolean) => {
     parent.previous = task.status().reservations.at(-1)?.generation ?? null;
     invoked.length = 0;
@@ -230,26 +232,52 @@ test('先行失敗で後続を止め、同じ対象の再開では照合済み�
   assert.deepEqual(invoked, ['install', 'types', 'skills', 'test']);
 });
 
-test('別世代の応答や保存記録の取り違えでは予約を解放しない', async t => {
-  for (const fault of ['generation', 'evidence']) {
-    const { parent, task, invoked } = fixture(t);
-    const result = await runSelfChecks({
-      ...parent,
-      async execute(start) {
-        const run = await parent.execute(start);
-        if (fault === 'generation') run.start.generation = sha256('other');
-        return run;
-      },
-      async store(run) {
-        const copy = await parent.store(run);
-        if (fault === 'evidence') copy.record.evidence = sha256('other');
-        return copy;
-      },
+test('停止確認済みの検査不合格は予約を解放し、後続を実行しない', async t => {
+  const { parent, task, invoked } = fixture(t);
+  const result = await runSelfChecks({ ...parent, async execute(start) {
+    const run = await parent.execute(start);
+    return start.id === 'types' ? { ...run, stdout: Buffer.from('型検査 17 件、生成物の更新 1 件') } : run;
+  } });
+  assert.deepEqual(invoked, ['install', 'types']);
+  assert.equal(result.results[1].state, 'failed');
+  assert.equal(result.proof.input, null);
+  assert.equal(result.proof.history.at(-1)?.stopVerified, true);
+  assert.equal(result.phases.get('types')?.state, 'released');
+  assert.equal(task.status().reservations.at(-1)?.active, false);
+});
+
+test('別世代の応答や保存した原本から停止を確認できない場合は予約を解放しない', async t => {
+  for (const fault of ['generation', 'evidence', 'missing', 'truncated', 'record', 'saved-generation',
+    'invalid-record', 'not-stopped', 'store-error']) {
+    await t.test(fault, async child => {
+      const { parent, task, invoked, phases } = fixture(child);
+      const result = await runSelfChecks({
+        ...parent,
+        async execute(start) {
+          const run = await parent.execute(start);
+          if (fault === 'generation') run.start.generation = sha256('other');
+          if (fault === 'not-stopped') run.stopped = false;
+          return run;
+        },
+        async store(run) {
+          if (fault === 'store-error') throw new Error('保存中断');
+          const copy = await parent.store(run);
+          if (fault === 'evidence') copy.record.evidence = sha256('other');
+          if (fault === 'missing') delete copy.output;
+          if (fault === 'truncated') copy.output = copy.output?.slice(0, -1);
+          if (fault === 'record') copy.record.exit = 1;
+          if (fault === 'saved-generation') copy.record.context.generation = sha256('other');
+          if (fault === 'invalid-record') copy.record.rawRef = '';
+          return copy;
+        },
+      });
+      assert.equal(result.proof.input, null);
+      assert.deepEqual(invoked, ['install']);
+      const latest = task.status().reservations.at(-1);
+      assert.ok(latest?.active);
+      assert.equal(result.results[0].state, 'unconfirmed');
+      assert.equal(phases.get(latest.generation)?.result, undefined);
     });
-    assert.equal(result.proof.input, null);
-    assert.deepEqual(invoked, ['install']);
-    assert.equal(result.results[0].state, 'unconfirmed');
-    assert.equal(task.status().reservations.at(-1)?.active, true);
   }
 });
 

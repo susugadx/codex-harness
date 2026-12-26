@@ -51,6 +51,7 @@ function testResult(tests: unknown[], targetId: unknown, name: string) {
 
 function requiredTestsPassed({ targetId, tests, requiredTests }: EvidenceInput) {
   if (!list(requiredTests) || !requiredTests.length || !list(tests)) return false;
+  if (new Set(requiredTests).size !== requiredTests.length) return false;
   // every は空きを飛ばすため、保存前も各位置を確認する。
   for (const name of requiredTests) {
     if (!hasText(name) || !testResult(tests, targetId, name)) return false;

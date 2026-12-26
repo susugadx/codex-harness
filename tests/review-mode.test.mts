@@ -113,6 +113,21 @@ test('必須テストの最新記録が失敗・不正・不完全なら前回�
   assert.equal(finish({ ...both, tests: [...history, { ...a }] }).status, ready);
 });
 
+test('2経路・4経路とも必須名の重複を拒否し、同じ試験の再実行は最新結果を使う', () => {
+  const four = evidenceFor(newWork('release', { reviewMode: 'four-source' }, 0));
+  const roles = [completedRole(four, 'harness-qa', 'qa', 'qa-report'),
+    completedRole(four, 'harness-reviewer', 'reviewer', 'reviewer-report')];
+  for (const input of [evidence(), { ...four, roles }]) {
+    const [passed] = input.tests;
+    const retry = { ...input, tests: [{ ...passed, exit: 1 }, passed] };
+    assert.equal(finish(retry).status, ready);
+    for (const record of [input, retry]) {
+      const duplicate = finish({ ...record, requiredTests: ['suite', 'suite'] });
+      assert.deepEqual(duplicate.problems, ['最新対象の必須テスト不足']);
+    }
+  }
+});
+
 test('必須テスト名の空きは保存前も保存後も完了の証拠にならない', () => {
   const input = evidence();
   assert.equal(finish(input).status, ready);

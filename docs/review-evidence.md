@@ -133,6 +133,39 @@ const result = finish({ ...input, findingDispositions: savedDecisions });
 
 ## レビューの確認
 
+### 固定差分と統合前後の照合例
+
+[integration-check](../scripts/lib/integration-check.mjs) は親が取得した原本を照合する。通常の Git 取得でも標準入力でも、親が実際に取得できた範囲を使う。権限・独立性・調査範囲、差分本文や影響先の確認は下記の手順に従う。
+
+1. 固定時に親が `checkEditTarget` または `targetIdentity` で照合した対象 ID、同じ相対パス配列 `scope`、基準 commit と同時点の `git write-tree` の結果を保存する。`reviewTarget(root, base, tree, targetId, scope)` は対象 ID を再計算し、別版、未ステージ・未追跡、index とツリーの差、基準からの先行 commit 分を含む差分やステージした変更の範囲漏れを検出すると例外で止まる。返り値を固定時に保存し、統合後にもその記録を使う。`changes` は改名を削除と追加に分け、変更前後のモードと blob を含む。取得失敗時は原本と既読の所見を保ち、固定と入力を再確認する。
+   HEAD ですでに削除済みのパスは対象 ID に含まれる HEAD と基準ツリーから照合し、一覧に削除を残す。ステージした削除は `scope` に含める。
+2. 取得側で確認した変更前後の blob 全文をパスごとにまとめ、存在しない側だけを null とする。分割した入力は重なりを照合して復元する。`missingReviewPaths` で欠落や内容違いを確認し、不足分を補う。差分一覧だけから全文取得済みと推定しない。検査後は全文を転記せず、非公開の原本参照を使う。
+3. 統合直前に、固定した予定と再取得した PR、最新の検査済み統合コミット、必須ジョブの原本を渡す。`checkIntegration` は [finish](#所見の処置と終了判定) の未達も `before` に含める。前版の `findingSummary.carryForward` は別に保存し、取得復旧時にも同じ引き継ぎ元を使う。初回だけ空から始める。未処置の所見や未確認を削って再試行しない。
+
+```js
+import { reviewTarget, missingReviewPaths, checkIntegration } from './scripts/lib/integration-check.mjs';
+
+const fixed = reviewTarget(root, base, tree, targetId, scope);
+const missing = missingReviewPaths(fixed, retrieved);
+if (missing.length) throw new Error('不足した本文を再取得して照合するまでレビューを保留');
+const expected = { repo: 'example/sample', number: 3, branch: 'main', base, head };
+const evidence = {
+  fixed, expected, previous, local: { targetId, rawRef: localRef, retrieved },
+  current, requiredJobs: ['deterministic (windows-latest)', 'deterministic (ubuntu-latest)'], ci
+};
+const { before, result } = checkIntegration(input, evidence);
+if (before.length) throw new Error('統合前の不足・不一致を解消するまで統合を保留');
+// ここで止め、統括が統合を許可して実施した後に、保存した直前の入力で以下を実行する。
+const { problems } = checkIntegration(input, { ...evidence, reflected });
+if (problems.length) throw new Error('反映版の照合が済むまで完了判定を保留');
+```
+
+`result` は `finish` の結果で、成功しても PR の基準更新や統合対象の不一致が `before` に残る場合がある。`before` が空でも、統括が[統合順と直前の条件](#統合前後の照合)を確認して統合の可否を判断する。
+
+`input` は処置一覧を明示した終了判定の入力。`current` は予定と同じ項目に `state, mergeable, merge` を加える。`merge` は CI が実際に検査したコミットの `sha, tree, parents`。CI は `repo, event, ref, sha, evidence, jobs` とし、検査したコミット SHA とジョブごとの `name, conclusion` を使う。PR の実行参照は例では `refs/pull/3/merge`。必須名は案件規約と実際のジョブ名から決める。原本の取得・鮮度・ワークフローの正当性は親が確認し、未確認点を `outstanding` に残す。
+
+`reflected` は統合済み PR の情報 `pull, state, method, mergeSha`、反映先の `tip`（コミット）と `ci`（例では `push`、`refs/heads/main`）を持つ。通常の merge は親が基準と HEAD の順、squash は基準のみで、両方とも検証済みツリーとの一致が必要。別方式では個別の根拠を確認する。`problems` は直前の不足と反映版の不足を合わせる。反映版を渡す前は統合前だけが対象。所見の採否、統合許可、実際の統合、配布は親が扱う。
+
 ローカルでは、親が検査時に固定した基準 SHA とステージ済みツリー（commit 後は最終 HEAD のツリー）を比較する。前の commit を含む PR 全体が対象。未ステージ・未追跡なし、Git の終了値 0、変更一覧・内容と検査対象の一致を確認する。例では `$baseSha` と `$tree` に記録済みの完全なオブジェクト ID を使う。
 
 ```powershell

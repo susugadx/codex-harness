@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assembleCheckProof, captureCheckRun, mapCheckTarget, type CheckContext, type CheckReport,
-  type ProofCheck } from '../scripts/lib/check-proof.mts';
+  type CheckTarget, type ProofCheck } from '../scripts/lib/check-proof.mts';
 import { sha256 } from '../scripts/lib/target.mjs';
-import { finish, newWork } from '../scripts/lib/work.mjs';
+import { finish, newWork, reviewModeOf } from '../scripts/lib/work.mjs';
 import { externalReviews } from './helpers/review-input.mts';
 
 const target = { workId: 'job', start: 1, targetId: sha256('index'), changes: sha256('diff'), bytes: sha256('files'),
@@ -53,6 +53,57 @@ test('同じ工程の別検査を区別し、保存と再集約を経て検査�
   const input = { work, ...proof.input, reviews, findingDispositions: [] };
   assert.equal(finish(input).status, '技術完了・受け入れ待ち');
   assert.equal(finish({ ...input, tests: proof.input.tests.slice(1) }).status, '未完了・判断待ち');
+});
+
+test('旧台帳から解決した4経路の開始時刻を保存・再集約とコミット照合で維持する', () => {
+  const { reviewMode: _, ...legacy } = newWork(target.workId, { reviewMode: 'four-source' }, -1);
+  const reviewMode = reviewModeOf(legacy);
+  assert.equal(reviewMode, 'four-source');
+  for (const start of [legacy.start, 0]) {
+    const fixed: CheckTarget = { ...target, reviewMode, start };
+    const { record, output } = run(build, {}, { target: fixed });
+    const saved = JSON.parse(JSON.stringify(record));
+    const proof = assembleCheckProof(fixed, [build], [{ record: saved, output }], inspect);
+    assert.ok(proof.input);
+    assert.deepEqual(proof, assembleCheckProof(fixed, [build], [{ record, output }], inspect));
+    assert.equal(mapCheckTarget(fixed, { ...final, reviewMode, start }, pr).targetId, fixed.targetId);
+  }
+  for (const mode of [{}, { reviewMode: 'two-source' }] as const) {
+    const fixed = { ...target, ...mode, start: -1 };
+    assert.throws(() => assembleCheckProof(fixed, [build], [], inspect), /固定対象/);
+    assert.throws(() => mapCheckTarget(fixed, { ...final, ...mode, start: -1 }, pr), /固定対象/);
+  }
+});
+
+test('方式省略と明示の2経路は原本を変えずに照合し、4経路との混在を拒否する', () => {
+  const omitted = { ...target, start: 0 };
+  const two = { ...omitted, reviewMode: 'two-source' } as const;
+  const four = { ...omitted, reviewMode: 'four-source' } as const;
+  const after = { ...final, start: 0 };
+  const old = run(build, {}, { target: omitted });
+  const explicit = run(build, {}, { target: two });
+  assert.notEqual(old.record.evidence, explicit.record.evidence);
+  assert.ok(assembleCheckProof(two, [build], [old], inspect).input);
+  assert.ok(assembleCheckProof(omitted, [build], [explicit], inspect).input);
+  assert.ok(mapCheckTarget(two, after, pr));
+  assert.ok(mapCheckTarget(omitted, { ...after, reviewMode: two.reviewMode }, pr));
+  assert.ok(!Object.hasOwn(old.record.target, 'reviewMode'));
+  const changed = { ...old, record: { ...old.record, target: two } };
+  assert.equal(assembleCheckProof(two, [build], [changed], inspect).input, null);
+  for (const fixed of [omitted, two]) {
+    const other = run(build, {}, { target: four });
+    assert.equal(assembleCheckProof(fixed, [build], [other], inspect).input, null);
+    assert.throws(() => mapCheckTarget(fixed, { ...after, reviewMode: four.reviewMode }, pr), /対応/);
+  }
+  assert.throws(() => mapCheckTarget(four, after, pr), /対応/);
+});
+
+test('不明な方式を2経路や4経路として扱わない', () => {
+  for (const reviewMode of ['unknown', null, undefined]) {
+    const invalid = { ...target, reviewMode };
+    assert.throws(() => Reflect.apply(assembleCheckProof, undefined, [invalid, plan, [], inspect]), /固定対象/);
+    assert.throws(() => Reflect.apply(mapCheckTarget, undefined, [target, { ...final, reviewMode }, pr]), /固定対象/);
+  }
 });
 
 test('別の仕事・版・基準や入力条件から一部だけ混入しても照合に失敗する', () => {

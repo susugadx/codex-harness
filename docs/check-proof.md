@@ -8,12 +8,19 @@
 
 ```js
 import { captureCheckRun } from './scripts/lib/check-proof.mjs';
+import { reviewModeOf } from './scripts/lib/work.mjs';
+
+const reviewMode = reviewModeOf(work);
+if (!reviewMode) throw new Error('台帳のレビュー方式が不正です');
+const target = { workId: work.workId, start: work.start, reviewMode, targetId, base, head, tree, changes, bytes };
 
 // output は原本の Uint8Array。exit はプロセスの終了値、取得できなければ null。
 const record = captureCheckRun({ target, id, context, rawRef, exit, stopped }, output);
 ```
 
 - `target` には台帳の `workId, start`、検査時の `targetId`、基準 SHA の `base`、検査時の HEAD の `head`、ステージ済み Git ツリー ID の `tree`、基準からの全差分の `changes` と検査入力の実バイトの `bytes` を渡す。`targetId` と `base` は [checkEditTarget](work.md#編集前の予約と回収) の結果を使える。その戻り値の `tree` は作業先の識別子なので、Git ツリー ID には使わない。
+- 親が元の台帳から `reviewModeOf(work)` で方式を取得し、検査時とコミット後の対象に明示する。方式欄のない旧台帳は4経路に解決する。台帳は書き換えない。`start` は安全な整数とし、`two-source` は0以上、`four-source` は負の値も扱える。
+- 検査対象の `reviewMode` を省いた既存原本は従来どおり2経路として照合する。明示した2経路と照合できるが、保存済みの対象への追記やダイジェストの補作はしない。方式違い、未知の値、`null`、明示した `undefined` は受け付けない。`undefined` は JSON 保存で消えるため、親が保存前に方式を確認する。
 - `context` は `attemptId, generation, definition, inputs, dependencies, environment, artifacts, predecessors`。順に試行、[工程の世代](space-phases.md)、検査定義、入力、依存、環境、自身の成果物、直接の先行検査の成果物。`predecessors` は計画の `needs` 順に `{ id, artifacts }` を並べる。依存がなければ空の配列。先行検査が正当に適用外ならその根拠のダイジェストを `artifacts` に使う。
 - Git の SHA は小文字16進40桁。対象 ID、差分、実バイト、世代、定義、入力、依存、環境、成果物は小文字16進64桁の SHA-256。定義には実際の引数や期待条件も含める。出力なしを確認した場合は空の一覧を固定できる。未確認を空で補わない。
 - `record` は原本の SHA-256 と、実行情報を含めたダイジェスト `evidence` を持つ。親が原本と記録を対応させて Git 外の非共有領域に保存する。集約を待たず失敗・停止未確認も残し、再試行は新しい世代と参照にする。台帳や公開先に生ログを載せない。ダイジェストでは原本と記録を同時に偽造した場合や、欠けた履歴の存在を検出できない。
